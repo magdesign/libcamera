@@ -20,6 +20,19 @@ precision highp float;
 #error Invalid raw format
 #endif
 
+/*
+ * The least significant bits of a group of GROUP pixels follow its most
+ * significant bytes in one extra byte, LSB_BITS per pixel, first pixel in
+ * the lowest bits.
+ */
+#if defined(RAW10P)
+#define GROUP		4.0
+#define LSB_BITS	2.0
+#elif defined(RAW12P)
+#define GROUP		2.0
+#define LSB_BITS	4.0
+#endif
+
 varying vec2 textureOut;
 
 uniform vec2 tex_size;
@@ -33,9 +46,27 @@ uniform vec3 blacklevel;
 uniform sampler2D lsc_tex;
 #endif
 
+/*
+ * Value of the packed pixel at (x, y) with all its bits. Most significant
+ * byte / 255 plus the low bits on the same scale keeps the 8 bit black level
+ * exact (RAW10 code 64 = 16 / 255) and white within 0.3% of 1.0, where the
+ * colour pipeline clips anyway. Reading only the most significant byte
+ * truncated every pixel and darkened shadows by 1.5 RAW10 codes on average.
+ */
+float packed_value(float x, float y)
+{
+	float msb = texture2D(tex_y, vec2(floor(BPP * x + 0.02), y) * tex_step).r;
+	float group = floor(x / GROUP);
+	float lsb_x = floor(group * GROUP * BPP + 0.02) + GROUP;
+	float lsb = floor(texture2D(tex_y, vec2(lsb_x, y) * tex_step).r * 255.0 + 0.5);
+	float scale = exp2(LSB_BITS);
+	float bits = mod(floor(lsb / exp2(LSB_BITS * (x - group * GROUP))), scale);
+	return msb + bits / (255.0 * scale);
+}
+
 float fetch(vec2 p)
 {
-	return texture2D(tex_y, vec2(floor(BPP * p.x + 0.02), p.y) * tex_step).r;
+	return packed_value(p.x, p.y);
 }
 
 void main(void)
