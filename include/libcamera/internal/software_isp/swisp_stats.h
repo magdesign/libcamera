@@ -47,7 +47,7 @@ struct SwIspStats {
 	/**
 	 * \brief Number of bins in the yHistogram
 	 */
-	static constexpr unsigned int kYHistogramSize = 64;
+	static constexpr unsigned int kYHistogramSize = 256;
 	/**
 	 * \brief Type of the histogram.
 	 */
