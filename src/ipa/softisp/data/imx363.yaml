@@ -108,6 +108,14 @@ algorithms:
                192, 154, 131, 119, 109, 102,  98,  95,  94,  94,  97, 101, 108, 117, 130, 151, 184,
                213, 173, 143, 127, 118, 111, 106, 103, 102, 102, 105, 110, 117, 126, 141, 169, 210 ]
   - Adjust:
+      # Lamp light in the shadows and veiling glare of the lens make indoor
+      # pictures hazy under the plain gamma curve: take the darkest 0.2 %
+      # as black (at most 0.15 of the display range) and add an S-curve.
+      toneContrast: 0.3
+      blackPoint:
+        percentile: 0.002
+        strength: 1.0
+        max: 0.15
   - Agc:
       # The software ISP runs AGC on every fourth frame: 1 - (1 - 0.2)^4
       speed: 0.6
