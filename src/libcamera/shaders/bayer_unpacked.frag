@@ -29,6 +29,8 @@ uniform mat3            ccm;
 uniform vec3            blacklevel;
 uniform float           gamma;
 uniform float           contrastExp;
+uniform float           tone_black;
+uniform float           tone_contrast;
 
 #if defined(APPLY_LSC)
 uniform sampler2D lsc_tex;
@@ -160,6 +162,10 @@ void main(void) {
 
     /* Apply gamma after colour correction */
     rgb = pow(rgb, vec3(gamma));
+
+    /* Black point and S-curve on the display values */
+    rgb = clamp((rgb - tone_black) / (1.0 - tone_black), 0.0, 1.0);
+    rgb = mix(rgb, rgb * rgb * (3.0 - 2.0 * rgb), tone_contrast);
 
 #if defined (SWAP_BLUE)
     gl_FragColor = vec4(rgb.bgr, 1.0);

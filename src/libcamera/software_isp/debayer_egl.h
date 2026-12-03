@@ -123,6 +123,8 @@ private:
 
 	/* Contrast */
 	GLint contrastExpUniformDataIn_;
+	GLint toneBlackUniformDataIn_;
+	GLint toneContrastUniformDataIn_;
 
 	/* Demosaicing strength */
 	GLint demosaicStrengthUniformDataIn_;

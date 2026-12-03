@@ -43,6 +43,16 @@ public:
 
 private:
 	void applySaturation(Matrix<float, 3, 3> &ccm, float saturation);
+	void updateBlackPoint(const IPAContext &context,
+			      const IPAFrameContext &frameContext,
+			      const SwIspStats *stats);
+
+	/* Tone curve on the display values, see init(). */
+	float toneContrast_ = 0.0f;
+	float blackPointPercentile_ = 0.0f;
+	float blackPointStrength_ = 1.0f;
+	float blackPointMax_ = 0.15f;
+	float blackPoint_ = 0.0f;
 };
 
 } /* namespace ipa::softisp::algorithms */

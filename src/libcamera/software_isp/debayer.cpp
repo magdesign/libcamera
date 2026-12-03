@@ -44,6 +44,16 @@ namespace libcamera {
  */
 
 /**
+ * \var DebayerParams::toneBlack
+ * \brief Display value mapped to black after the gamma curve
+ */
+
+/**
+ * \var DebayerParams::toneContrast
+ * \brief Blend of an S-curve over the display values after the black point
+ */
+
+/**
  * \var DebayerParams::demosaicStrength
  * \brief Blend between bilinear (0.0) and Malvar-He-Cutler (1.0) demosaicing
  *
