@@ -10,6 +10,8 @@
 
 #include <libcamera/base/log.h>
 
+#include "libcamera/internal/software_isp/swisp_stats.h"
+
 namespace libcamera {
 
 namespace ipa::softisp::algorithms {
@@ -54,6 +56,7 @@ void Lsc::prepare(IPAContext &context,
 
 	if (!frameContext.lsc.enabled) {
 		context.activeState.lscGains = RGB<double>{ { 1.0, 1.0, 1.0 } };
+		context.activeState.lscZoneGains.clear();
 		if (lastAppliedCt_ != 0) {
 			params->lscLut = DebayerParams::identityLscLut;
 			params->lscLutVersion++;
@@ -66,6 +69,7 @@ void Lsc::prepare(IPAContext &context,
 	}
 
 	context.activeState.lscGains = meanGains_;
+	context.activeState.lscZoneGains = zoneGains_;
 
 	if (utils::abs_diff(ct, lastAppliedCt_) < minTemperatureChange)
 		return;
@@ -88,6 +92,8 @@ void Lsc::prepare(IPAContext &context,
 
 	meanGains_ = meanGains(red, green, blue);
 	context.activeState.lscGains = meanGains_;
+	zoneGains_ = zoneGains(red, green, blue);
+	context.activeState.lscZoneGains = zoneGains_;
 
 	LOG(IPASoftIspLsc, Debug)
 		<< "LSC updated to version " << params->lscLutVersion
@@ -104,6 +110,44 @@ void Lsc::prepare(IPAContext &context,
  * the mean of 1 / gain: the harmonic mean of the gains, with the grid points
  * weighted by the image area they cover, converts them to corrected values.
  */
+template<typename T>
+std::vector<RGB<double>> Lsc::zoneGains(const T &red, const T &green, const T &blue)
+{
+	/*
+	 * Bilinear sample of the grid at the centre of each AWB zone. The
+	 * grid spans the sensor area that the statistics window covers.
+	 */
+	constexpr unsigned int gridSize = DebayerParams::kLscGridSize;
+	constexpr unsigned int zonesX = SwIspStats::kAwbZonesX;
+	constexpr unsigned int zonesY = SwIspStats::kAwbZonesY;
+	const std::array<const T *, 3> tables = { &red, &green, &blue };
+	std::vector<RGB<double>> gains(zonesX * zonesY);
+
+	for (unsigned int zy = 0; zy < zonesY; zy++) {
+		const double gy = (zy + 0.5) / zonesY * (gridSize - 1);
+		const unsigned int y0 = std::min(static_cast<unsigned int>(gy), gridSize - 2);
+		const double fy = gy - y0;
+
+		for (unsigned int zx = 0; zx < zonesX; zx++) {
+			const double gx = (zx + 0.5) / zonesX * (gridSize - 1);
+			const unsigned int x0 = std::min(static_cast<unsigned int>(gx), gridSize - 2);
+			const double fx = gx - x0;
+			RGB<double> &zone = gains[zy * zonesX + zx];
+
+			for (unsigned int c = 0; c < 3; c++) {
+				auto at = [&](unsigned int x, unsigned int y) {
+					return static_cast<double>((*tables[c])[y * gridSize + x]);
+				};
+				zone[c] = (at(x0, y0) * (1 - fx) + at(x0 + 1, y0) * fx) * (1 - fy) +
+					  (at(x0, y0 + 1) * (1 - fx) + at(x0 + 1, y0 + 1) * fx) * fy;
+			}
+			zone = zone / std::max(zone.g(), 1.0);
+		}
+	}
+
+	return gains;
+}
+
 template<typename T>
 RGB<double> Lsc::meanGains(const T &red, const T &green, const T &blue)
 {

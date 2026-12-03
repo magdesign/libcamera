@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include <optional>
+#include <vector>
+
 #include <libcamera/controls.h>
 
 #include "libcamera/internal/software_isp/debayer_params.h"
@@ -50,6 +53,18 @@ public:
 private:
 	SoftIspAwbStats calculateRgbMeans(IPAContext &context,
 					  const SwIspStats *stats) const;
+	std::optional<RGB<double>> greySearch(const IPAContext &context,
+					      const SwIspStats *stats) const;
+	double locusDistance(double &lr, double &lb, bool project) const;
+
+	/* Grey surfaces under the colour gains curve: log(R/G), log(B/G). */
+	struct LocusPoint {
+		double lr;
+		double lb;
+	};
+	std::vector<LocusPoint> locus_;
+	double greyDistance_ = 0.0;
+	double greyMinWeight_ = 0.02;
 
 	/*
 	 * There actually is no Q register format for SoftISP, but allow the

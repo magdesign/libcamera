@@ -7,6 +7,8 @@
 
 #include "awb.h"
 
+#include <algorithm>
+#include <cmath>
 #include <stdint.h>
 
 #include <libcamera/base/log.h>
@@ -23,6 +25,11 @@ namespace ipa::softisp::algorithms {
  * \todo Replace it with a proper Lux algorithm
  */
 static constexpr unsigned int kDefaultLux = 500;
+
+/* Fewer pixels than this make a zone too noisy for the grey search. */
+static constexpr uint32_t kMinZoneCount = 16;
+/* Zones darker than this (8 bits above black) are mostly noise. */
+static constexpr double kMinZoneGreen = 2.0;
 
 class SoftIspAwbStats final : public AwbStats
 {
@@ -73,9 +80,148 @@ private:
 /**
  * \copydoc libcamera::ipa::Algorithm::init
  */
+/**
+ * \brief Read the tuning
+ *
+ * Besides the settings of the libipa AWB algorithm, the tuning may enable a
+ * grey search in the AWB zones:
+ *
+ * - greyDistance: largest distance, in log(R/G), log(B/G), of a zone from
+ *   the colour of grey surfaces under the light sources of the colourGains
+ *   curve (the locus) to count as grey; 0 (default) disables the search
+ * - greyMinWeight: share of the zone weight that must be grey, otherwise
+ *   all zones are averaged and moved onto the locus, default 0.02
+ */
 int Awb::init(IPAContext &context, const ValueNode &tuningData)
 {
+	greyDistance_ = tuningData["greyDistance"].get<double>(0.0);
+	greyMinWeight_ = tuningData["greyMinWeight"].get<double>(0.02);
+
+	locus_.clear();
+	if (greyDistance_ > 0.0) {
+		for (const auto &point : tuningData["colourGains"].asList()) {
+			auto gains = point["gains"].get<std::vector<double>>();
+			if (!gains || gains->size() != 2 || (*gains)[0] <= 0.0 ||
+			    (*gains)[1] <= 0.0)
+				continue;
+			locus_.push_back({ -std::log((*gains)[0]), -std::log((*gains)[1]) });
+		}
+		if (locus_.size() < 2) {
+			LOG(IPASoftIspAwb, Warning)
+				<< "Grey search needs at least two colourGains, disabled";
+			greyDistance_ = 0.0;
+		}
+	}
+
 	return awbAlgo_.init(tuningData, context.ctrlMap);
+}
+
+/*
+ * Distance of (lr, lb) from the locus, a polyline through the colourGains
+ * points; with project, (lr, lb) is moved onto the nearest locus point.
+ */
+double Awb::locusDistance(double &lr, double &lb, bool project) const
+{
+	double best = INFINITY;
+	double bestLr = lr;
+	double bestLb = lb;
+
+	for (unsigned int i = 0; i + 1 < locus_.size(); i++) {
+		const LocusPoint &a = locus_[i];
+		const LocusPoint &b = locus_[i + 1];
+		const double dr = b.lr - a.lr;
+		const double db = b.lb - a.lb;
+		const double length2 = dr * dr + db * db;
+		double t = length2 > 0.0 ? ((lr - a.lr) * dr + (lb - a.lb) * db) / length2 : 0.0;
+		t = std::clamp(t, 0.0, 1.0);
+		const double pr = a.lr + t * dr;
+		const double pb = a.lb + t * db;
+		const double d = std::hypot(lr - pr, lb - pb);
+		if (d < best) {
+			best = d;
+			bestLr = pr;
+			bestLb = pb;
+		}
+	}
+
+	if (project) {
+		lr = bestLr;
+		lb = bestLb;
+	}
+	return best;
+}
+
+/*
+ * Grey world takes the mean colour of the scene for the colour of the
+ * light, so a room full of wood and bricks turns blue. Average only the
+ * zones whose colour lies near the locus instead, weighted by brightness
+ * and closeness to it: grey floors, white walls and paper. Without enough
+ * of them, average all zones and move the result onto the locus, so that
+ * the gains never leave the colours of real light sources.
+ *
+ * Returns the means of a grey surface, green 1.0, or nothing when the grey
+ * search is disabled.
+ */
+std::optional<RGB<double>> Awb::greySearch(const IPAContext &context,
+					   const SwIspStats *stats) const
+{
+	if (greyDistance_ <= 0.0)
+		return std::nullopt;
+
+	const double black = context.activeState.blc.level;
+	const auto &zoneGains = context.activeState.lscZoneGains;
+	double all = 0.0, allLr = 0.0, allLb = 0.0;
+	double grey = 0.0, greyLr = 0.0, greyLb = 0.0;
+
+	for (unsigned int i = 0; i < stats->awbZones.size(); i++) {
+		const SwIspStats::AwbZone &zone = stats->awbZones[i];
+		if (zone.count < kMinZoneCount)
+			continue;
+
+		RGB<double> means{ { zone.r / static_cast<double>(zone.count) - black,
+				     zone.g / static_cast<double>(zone.count) - black,
+				     zone.b / static_cast<double>(zone.count) - black } };
+		if (means.g() < kMinZoneGreen || means.r() <= 0.0 || means.b() <= 0.0)
+			continue;
+
+		/* The statistics are gathered before lens shading correction. */
+		means *= zoneGains.size() == stats->awbZones.size()
+				 ? zoneGains[i]
+				 : context.activeState.lscGains;
+
+		double lr = std::log(means.r() / means.g());
+		double lb = std::log(means.b() / means.g());
+		const double weight = means.g();
+
+		all += weight;
+		allLr += weight * lr;
+		allLb += weight * lb;
+
+		const double d = locusDistance(lr, lb, false);
+		if (d >= greyDistance_)
+			continue;
+
+		const double w = weight * (1.0 - d / greyDistance_);
+		grey += w;
+		greyLr += w * lr;
+		greyLb += w * lb;
+	}
+
+	if (all <= 0.0)
+		return std::nullopt;
+
+	double lr;
+	double lb;
+	if (grey >= greyMinWeight_ * all) {
+		lr = greyLr / grey;
+		lb = greyLb / grey;
+	} else {
+		lr = allLr / all;
+		lb = allLb / all;
+		locusDistance(lr, lb, true);
+	}
+
+	return RGB<double>{ { std::exp(lr), 1.0, std::exp(lb) } };
 }
 
 /**
@@ -154,7 +300,15 @@ SoftIspAwbStats Awb::calculateRgbMeans(IPAContext &context,
 	 */
 	rgbMeans *= context.activeState.lscGains;
 
-	return SoftIspAwbStats(rgbMeans);
+	const SoftIspAwbStats frameStats(rgbMeans);
+	if (!frameStats.valid())
+		return frameStats;
+
+	auto grey = greySearch(context, stats);
+	if (!grey)
+		return frameStats;
+
+	return SoftIspAwbStats(*grey * rgbMeans.g());
 }
 
 /**

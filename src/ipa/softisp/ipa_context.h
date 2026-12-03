@@ -10,6 +10,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <vector>
 #include <stdint.h>
 
 #include <libcamera/controls.h>
@@ -64,6 +65,13 @@ struct IPAActiveState {
 	 * green. The statistics are gathered before the correction.
 	 */
 	RGB<double> lscGains{ { 1.0, 1.0, 1.0 } };
+
+	/*
+	 * Gain of the lens shading correction per colour, relative to green,
+	 * at the centre of each AWB zone (SwIspStats::awbZones). Empty when
+	 * the correction is off.
+	 */
+	std::vector<RGB<double>> lscZoneGains;
 
 	struct {
 		/* Lens position requested by the algorithms, in driver units */

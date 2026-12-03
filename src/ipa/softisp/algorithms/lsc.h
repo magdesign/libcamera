@@ -41,6 +41,8 @@ public:
 private:
 	template<typename T>
 	static RGB<double> meanGains(const T &red, const T &green, const T &blue);
+	template<typename T>
+	static std::vector<RGB<double>> zoneGains(const T &red, const T &green, const T &blue);
 
 	LscAlgorithm<UQ<2, 6>> lscAlgo_;
 
@@ -48,6 +50,7 @@ private:
 
 	unsigned int lastAppliedCt_ = 0;
 	RGB<double> meanGains_{ { 1.0, 1.0, 1.0 } };
+	std::vector<RGB<double>> zoneGains_;
 };
 
 } /* namespace ipa::softisp::algorithms */
