@@ -104,6 +104,23 @@ void Agc::process(IPAContext &context,
 	} else {
 		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
 	}
+
+	/*
+	 * The AGC metadata holds the exposure and gain computed for this
+	 * frame, but this IPA sends them to the sensor only when the frame's
+	 * statistics are processed, and the sensor applies them its delay
+	 * later. Report what the sensor applied to this frame instead, as
+	 * tracked by the pipeline handler's delayed controls: without this the
+	 * metadata leads the image by three frames on the IMX363 of the Poco F1.
+	 */
+	if (frameContext.sensor.gain > 0.0) {
+		const utils::Duration lineDuration = context.configuration.agc.lineDuration;
+		metadata.set(controls::ExposureTime,
+			     utils::Duration(lineDuration * frameContext.sensor.exposure)
+				     .get<std::micro>());
+		metadata.set(controls::AnalogueGain,
+			     static_cast<float>(frameContext.sensor.gain));
+	}
 }
 
 REGISTER_IPA_ALGORITHM(Agc, "Agc")
