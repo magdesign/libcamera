@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <stdint.h>
 #include <vector>
 
@@ -127,8 +128,14 @@ private:
 	void setAfRow(unsigned int y)
 	{
 		afRow_ = y >= window_.height / 4 && y < window_.height * 3 / 4;
+		awbZoneBase_ = std::min(y * SwIspStats::kAwbZonesY / std::max(window_.height, 1u),
+					SwIspStats::kAwbZonesY - 1) *
+			       SwIspStats::kAwbZonesX;
 	}
 	bool afRow_ = false;
+	/* First AWB zone of the current row, and samples to zones (Q16). */
+	unsigned int awbZoneBase_ = 0;
+	unsigned int awbZoneXMul_ = 0;
 	unsigned int afSampleStart_ = 0;
 	unsigned int afSampleEnd_ = 0;
 

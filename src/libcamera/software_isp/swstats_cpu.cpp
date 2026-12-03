@@ -204,6 +204,14 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
 		sumG += g;                      \
 		sumB += b;                      \
 		nSamples++;                     \
+		SwIspStats::AwbZone &zone =     \
+			stats.awbZones[awbZoneBase_ + \
+				       std::min((sample * awbZoneXMul_) >> 16, \
+						SwIspStats::kAwbZonesX - 1)]; \
+		zone.r += r;                    \
+		zone.g += g;                    \
+		zone.b += b;                    \
+		zone.count++;                   \
 	}                                       \
                                                 \
 	yVal = r * kRedYMul;                    \
@@ -459,6 +467,7 @@ void SwStatsCpu::startFrame(uint32_t frame)
 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
 		s.numPixels_ = 0;
 		s.yHistogram.fill(0);
+		s.awbZones.fill({});
 		s.sharpness = 0;
 		s.sharpnessLuma = 0;
 	}
@@ -479,6 +488,7 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
 		sharedStats_->numPixels_ = 0;
 		sharedStats_->yHistogram.fill(0);
+		sharedStats_->awbZones.fill({});
 		sharedStats_->sharpness = 0;
 		sharedStats_->sharpnessLuma = 0;
 		for (const auto &s : stats_) {
@@ -488,9 +498,20 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 			sharedStats_->sharpnessLuma += s.sharpnessLuma;
 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
 				sharedStats_->yHistogram[j] += s.yHistogram[j];
+			for (unsigned int j = 0; j < s.awbZones.size(); j++) {
+				sharedStats_->awbZones[j].r += s.awbZones[j].r;
+				sharedStats_->awbZones[j].g += s.awbZones[j].g;
+				sharedStats_->awbZones[j].b += s.awbZones[j].b;
+				sharedStats_->awbZones[j].count += s.awbZones[j].count;
+			}
 		}
 
 		sharedStats_->sum_ >>= sumShift_;
+		for (auto &zone : sharedStats_->awbZones) {
+			zone.r >>= sumShift_;
+			zone.g >>= sumShift_;
+			zone.b >>= sumShift_;
+		}
 	}
 
 	sharedStats_->valid = valid;
@@ -665,6 +686,7 @@ void SwStatsCpu::setWindow(const Rectangle &window)
 	unsigned int samples = window_.width / 4;
 	afSampleStart_ = samples / 4;
 	afSampleEnd_ = samples * 3 / 4;
+	awbZoneXMul_ = samples ? (SwIspStats::kAwbZonesX << 16) / samples : 0;
 }
 
 void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)

@@ -57,6 +57,34 @@ struct SwIspStats {
 	 */
 	Histogram yHistogram;
 	/**
+	 * \brief Number of AWB zones across the window
+	 */
+	static constexpr unsigned int kAwbZonesX = 16;
+	/**
+	 * \brief Number of AWB zones down the window
+	 */
+	static constexpr unsigned int kAwbZonesY = 12;
+	/**
+	 * \brief Colour sums of the unsaturated pixels in one AWB zone
+	 */
+	struct AwbZone {
+		/** \brief Sum of the red values */
+		uint32_t r;
+		/** \brief Sum of the green values */
+		uint32_t g;
+		/** \brief Sum of the blue values */
+		uint32_t b;
+		/** \brief Number of pixels summed */
+		uint32_t count;
+	};
+	/**
+	 * \brief Colour sums per zone, row by row, scaled like \a sum_
+	 *
+	 * The window is divided into kAwbZonesX by kAwbZonesY zones, so that
+	 * white balance can tell grey surfaces from coloured ones.
+	 */
+	std::array<AwbZone, kAwbZonesX * kAwbZonesY> awbZones;
+	/**
 	 * \brief Sum of the absolute horizontal second derivatives of the
 	 * luminance over the centre half of the window, at a spacing of one and
 	 * of two samples
