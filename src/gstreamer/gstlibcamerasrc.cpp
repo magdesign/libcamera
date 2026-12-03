@@ -233,8 +233,6 @@ GstLibcameraSrcState::requestCompleted(Request *request)
 		GLibLocker locker(&lock_);
 
 		controls_.readMetadata(request);
-		if(queuedRequests_.empty())
-			return;
 
 		wrap = std::move(queuedRequests_.front());
 		queuedRequests_.pop();
@@ -743,6 +741,18 @@ gst_libcamera_src_task_run(gpointer user_data)
 			g_autoptr(GstCaps) caps = gst_pad_get_current_caps(srcpad);
 			g_autoptr(GstCaps) peercaps = gst_pad_peer_query_caps(srcpad, caps);
 			if (gst_caps_is_empty(peercaps)) {
+				reconfigure = true;
+				break;
+			}
+
+			/*
+			 * Caps may gain extra fields after the initial negotiation (e.g.
+			 * colorimetry added by a downstream element). Detect such changes
+			 * and trigger reconfiguration.
+			 */
+			const GstStructure *caps0 = gst_caps_get_structure(caps, 0);
+			const GstStructure *peercaps0 = gst_caps_get_structure(peercaps, 0);
+			if (!gst_structure_is_equal(caps0, peercaps0)) {
 				reconfigure = true;
 				break;
 			}

@@ -12,18 +12,19 @@
 #include <algorithm>
 #include <assert.h>
 #include <memory>
+#include <span>
 #include <stdlib.h>
 #include <string>
 #include <tuple>
 #include <vector>
 
-#include <libcamera/base/span.h>
 #include <libcamera/base/utils.h>
 
 #include <libcamera/formats.h>
 
 #include "libcamera/internal/formats.h"
 #include "libcamera/internal/framebuffer.h"
+#include "libcamera/internal/software_isp/quad_bayer.h"
 
 #include "../shaders/glsl_shaders.h"
 
@@ -41,9 +42,11 @@ namespace libcamera {
  * \param[in] stats Statistics processing object
  * \param[in] cm The camera manager
  * \param[in] display The EGL display to use
+ * \param[in] quadBayer Whether the sensor uses 2x2 same-colour cells
  */
-DebayerEGL::DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm, EGLDisplay display)
-	: Debayer(cm), stats_(std::move(stats)), egl_(display)
+DebayerEGL::DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
+		       EGLDisplay display, bool quadBayer)
+	: Debayer(cm, quadBayer), stats_(std::move(stats)), egl_(display)
 {
 }
 
@@ -91,7 +94,7 @@ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &conf
 		return 0;
 	}
 
-	LOG(Debayer, Info)
+	LOG(Debayer, Debug)
 		<< "Unsupported input format " << inputFormat;
 
 	return -EINVAL;
@@ -108,12 +111,18 @@ int DebayerEGL::getShaderVariableLocations(void)
 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
+	demosaicStrengthUniformDataIn_ = glGetUniformLocation(programId_, "demosaic_strength");
+	chromaDenoiseUniformDataIn_ = glGetUniformLocation(programId_, "chroma_denoise");
+	chromaTextureUniform_ = glGetUniformLocation(programId_, "chroma_tex");
+	chromaSizeUniform_ = glGetUniformLocation(programId_, "chroma_size");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
 	textureUniformStrideFactor_ = glGetUniformLocation(programId_, "stride_factor");
 	textureUniformBayerFirstRed_ = glGetUniformLocation(programId_, "tex_bayer_first_red");
 	textureUniformProjMatrix_ = glGetUniformLocation(programId_, "proj_matrix");
+
+	textureUniformLsc_ = glGetUniformLocation(programId_, "lsc_tex");
 
 	LOG(Debayer, Debug) << "vertexIn " << attributeVertex_ << " textureIn " << attributeTexture_
 			    << " tex_y " << textureUniformBayerDataIn_
@@ -122,26 +131,34 @@ int DebayerEGL::getShaderVariableLocations(void)
 			    << " blacklevel " << blackLevelUniformDataIn_
 			    << " gamma " << gammaUniformDataIn_
 			    << " contrastExp " << contrastExpUniformDataIn_
+			    << " demosaic_strength " << demosaicStrengthUniformDataIn_
+			    << " chroma_denoise " << chromaDenoiseUniformDataIn_
 			    << " tex_step " << textureUniformStep_
 			    << " tex_size " << textureUniformSize_
 			    << " stride_factor " << textureUniformStrideFactor_
 			    << " tex_bayer_first_red " << textureUniformBayerFirstRed_
-			    << " proj_matrix " << textureUniformProjMatrix_;
+			    << " proj_matrix " << textureUniformProjMatrix_
+			    << " tex_lsc " << textureUniformLsc_;
 	return 0;
 }
 
 int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat)
 {
+	std::span<const unsigned char> fragmentShaderData;
+	std::span<const unsigned char> vertexShaderData;
 	std::vector<std::string> shaderEnv;
-	Span<const unsigned char> fragmentShaderData;
-	Span<const unsigned char> vertexShaderData;
 	GLenum err;
 
 	/* Target gles 100 glsl requires "#version x" as first directive in shader */
 	egl_.pushEnv(shaderEnv, "#version 100");
+	if (quadBayer_)
+		egl_.pushEnv(shaderEnv, "#define QUAD_BAYER");
 
 	/* Specify GL_OES_EGL_image_external */
 	egl_.pushEnv(shaderEnv, "#extension GL_OES_EGL_image_external: enable");
+
+	if (lscEnabled_)
+		egl_.pushEnv(shaderEnv, "#define APPLY_LSC");
 
 	/*
 	 * Tell shaders how to re-order output taking account of how the pixels
@@ -260,6 +277,11 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 	egl_.dumpShaderSource(vertexShaderId_);
 	egl_.dumpShaderSource(fragmentShaderId_);
 
+	/* The chroma noise reduction needs a regular packed Bayer pattern. */
+	if (fragmentShaderData.data() == bayer_1x_packed_frag.data() && !quadBayer_ &&
+	    initChromaShader(shaderEnv))
+		LOG(Debayer, Warning) << "No chroma noise reduction";
+
 	/* Ensure we set the programId_ */
 	glUseProgram(programId_);
 	err = glGetError();
@@ -273,10 +295,17 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 
 int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 			  const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
-			  [[maybe_unused]] bool ccmEnabled)
+			  [[maybe_unused]] bool ccmEnabled,
+			  bool lscEnabled)
 {
-	if (getInputConfig(inputCfg.pixelFormat, inputConfig_) != 0)
+	if (getInputConfig(inputCfg.pixelFormat, inputConfig_) != 0) {
+		LOG(Debayer, Error)
+			<< "Unsupported input format " << inputCfg.pixelFormat;
 		return -EINVAL;
+	}
+
+	if (quadBayer_)
+		inputConfig_.patternSize = { 4, 4 };
 
 	if (stats_->configure(inputCfg) != 0)
 		return -EINVAL;
@@ -289,6 +318,8 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 			<< inputCfg.pixelFormat;
 		return -EINVAL;
 	}
+
+	lscEnabled_ = lscEnabled;
 
 	inputConfig_.stride = inputCfg.stride;
 	inputPixelFormat_ = inputCfg.pixelFormat;
@@ -319,21 +350,132 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	outputSize_ = outputCfg.size;
 	nativeOutputSize_ = outSizeRange.max;
 
-	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
-		    ~(inputConfig_.patternSize.width - 1);
-	window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
-		    ~(inputConfig_.patternSize.height - 1);
-	window_.width = outputCfg.size.width;
-	window_.height = outputCfg.size.height;
+	if (quadBayer_) {
+		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
+	} else {
+		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+			    ~(inputConfig_.patternSize.width - 1);
+		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
+			    ~(inputConfig_.patternSize.height - 1);
+		window_.width = outputCfg.size.width;
+		window_.height = outputCfg.size.height;
+	}
 
 	/*
 	 * Don't pass x,y from window_ since process() already adjusts for it.
 	 * But crop the window to 2/3 of its width and height for speedup.
 	 */
-	stats_->setWindow(Rectangle(window_.size()));
+	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
 
 	inputBufferCount_ = inputCfg.bufferCount;
 	outputBufferCount_ = outputCfg.bufferCount;
+
+	return 0;
+}
+
+int DebayerEGL::initChromaShader(const std::vector<std::string> &shaderEnv)
+{
+	GLuint vertexShaderId;
+	GLuint fragmentShaderId;
+
+	if (egl_.compileVertexShader(vertexShaderId, identity_vert, shaderEnv))
+		return -ENODEV;
+	utils::scope_exit vShaderGuard([&] { glDeleteShader(vertexShaderId); });
+
+	if (egl_.compileFragmentShader(fragmentShaderId, chroma_cells_frag, shaderEnv))
+		return -ENODEV;
+	utils::scope_exit fShaderGuard([&] { glDeleteShader(fragmentShaderId); });
+
+	if (egl_.linkProgram(chromaProgramId_, vertexShaderId, fragmentShaderId)) {
+		chromaProgramId_ = 0;
+		return -ENODEV;
+	}
+
+	chromaLoc_.vertex = glGetAttribLocation(chromaProgramId_, "vertexIn");
+	chromaLoc_.texture = glGetAttribLocation(chromaProgramId_, "textureIn");
+	chromaLoc_.texY = glGetUniformLocation(chromaProgramId_, "tex_y");
+	chromaLoc_.size = glGetUniformLocation(chromaProgramId_, "tex_size");
+	chromaLoc_.step = glGetUniformLocation(chromaProgramId_, "tex_step");
+	chromaLoc_.firstRed = glGetUniformLocation(chromaProgramId_, "tex_bayer_first_red");
+	chromaLoc_.awb = glGetUniformLocation(chromaProgramId_, "awb");
+	chromaLoc_.blackLevel = glGetUniformLocation(chromaProgramId_, "blacklevel");
+	chromaLoc_.lsc = glGetUniformLocation(chromaProgramId_, "lsc_tex");
+	chromaLoc_.projMatrix = glGetUniformLocation(chromaProgramId_, "proj_matrix");
+	chromaLoc_.strideFactor = glGetUniformLocation(chromaProgramId_, "stride_factor");
+
+	/* initBayerShaders() leaves the debayering program in use. */
+	glUseProgram(programId_);
+
+	return 0;
+}
+
+/*
+ * Render the white balanced colour of each 2x2 Bayer cell of the input, bound
+ * on texture unit 0, to the half resolution chroma texture, and bind it for
+ * the debayering program, which is left in use with its vertex attributes.
+ */
+int DebayerEGL::renderChromaCells(const DebayerParams &params)
+{
+	static const GLfloat vertices[4][2] = {
+		{ -1.0f, -1.0f }, { -1.0f, +1.0f }, { +1.0f, +1.0f }, { +1.0f, -1.0f },
+	};
+	static const GLfloat coordinates[4][2] = {
+		{ 0.0f, 0.0f }, { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 1.0f, 0.0f },
+	};
+	static const GLfloat identity[16] = {
+		1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1,
+	};
+
+	if (egl_.attachTextureToFBO(*eglImageChroma_))
+		return -ENODEV;
+
+	glUseProgram(chromaProgramId_);
+
+	glEnableVertexAttribArray(chromaLoc_.vertex);
+	glVertexAttribPointer(chromaLoc_.vertex, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), vertices);
+	glEnableVertexAttribArray(chromaLoc_.texture);
+	glVertexAttribPointer(chromaLoc_.texture, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), coordinates);
+
+	GLfloat size[] = { static_cast<GLfloat>(width_), static_cast<GLfloat>(height_) };
+	GLfloat step[] = { static_cast<float>(bytesPerPixel_) / (inputConfig_.stride - 1),
+			   1.0f / (height_ - 1) };
+	glUniform1i(chromaLoc_.texY, 0);
+	glUniform2fv(chromaLoc_.size, 1, size);
+	glUniform2fv(chromaLoc_.step, 1, step);
+	glUniform2f(chromaLoc_.firstRed, firstRed_x_, firstRed_y_);
+	glUniform3f(chromaLoc_.awb, params.gains[0], params.gains[1], params.gains[2]);
+	glUniform3f(chromaLoc_.blackLevel, params.blackLevel[0], params.blackLevel[1],
+		    params.blackLevel[2]);
+	if (lscEnabled_)
+		glUniform1i(chromaLoc_.lsc, eglImageLscLookup_->texture_unit_uniform_id_);
+	glUniformMatrix4fv(chromaLoc_.projMatrix, 1, GL_FALSE, identity);
+	glUniform1f(chromaLoc_.strideFactor, 1.0f);
+
+	glViewport(0, 0, eglImageChroma_->width_, eglImageChroma_->height_);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+
+	glUseProgram(programId_);
+
+	/* The vertex attribute arrays are shared by both programs. */
+	static const GLfloat vcoordinates[4][2] = {
+		{ -1.0f, -1.0f }, { -1.0f, +1.0f }, { +1.0f, +1.0f }, { +1.0f, -1.0f },
+	};
+	glVertexAttribPointer(attributeVertex_, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), vcoordinates);
+	glVertexAttribPointer(attributeTexture_, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), textureCoordinates_.data());
+
+	egl_.activateBindTexture(*eglImageChroma_);
+	glUniform1i(chromaTextureUniform_, eglImageChroma_->texture_unit_uniform_id_);
+	glUniform2f(chromaSizeUniform_, eglImageChroma_->width_, eglImageChroma_->height_);
+
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		LOG(eGL, Error) << "Drawing chroma cells fail " << err;
+		return -ENODEV;
+	}
 
 	return 0;
 }
@@ -350,6 +492,9 @@ Size DebayerEGL::patternSize(PixelFormat inputFormat)
 
 std::vector<PixelFormat> DebayerEGL::formats(PixelFormat inputFormat)
 {
+	if (quadBayer_ && !isQuadBayerInputFormatSupported(inputFormat))
+		return {};
+
 	DebayerEGL::DebayerInputConfig config;
 
 	if (getInputConfig(inputFormat, config) != 0)
@@ -390,8 +535,10 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	 * the input size. Keep the aspect ratio and prefer cropping over black
 	 * bars.
 	 */
-	GLfloat scale = std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
-				 (GLfloat)outputSize_.height / nativeOutputSize_.height);
+	GLfloat scale = quadBayer_
+				? 1.0f
+				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
+					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
 	GLfloat trans = -(1.0f - scale);
 	GLfloat projMatrix[] = {
 		scale, 0, 0, 0,
@@ -406,12 +553,8 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 		{ +1.0f, +1.0f },
 		{ +1.0f, -1.0f },
 	};
-	static const GLfloat tcoordinates[4][2] = {
-		{ 0.0f, 0.0f },
-		{ 0.0f, 1.0f },
-		{ 1.0f, 1.0f },
-		{ 1.0f, 0.0f },
-	};
+	textureCoordinates_ = softwareIspTextureCoordinates({ width_, height_ }, window_,
+							    quadBayer_);
 
 	/* vertexIn - bayer_8.vert */
 	glEnableVertexAttribArray(attributeVertex_);
@@ -421,7 +564,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	/* textureIn - bayer_8.vert */
 	glEnableVertexAttribArray(attributeTexture_);
 	glVertexAttribPointer(attributeTexture_, 2, GL_FLOAT, GL_TRUE,
-			      2 * sizeof(GLfloat), tcoordinates);
+			      2 * sizeof(GLfloat), textureCoordinates_.data());
 
 	/*
 	 * Set the sampler2D to the respective texture unit for each texutre
@@ -461,8 +604,17 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 			    << " textureUniformStrideFactor_ " << Stride
 			    << " textureUniformProjMatrix_ " << textureUniformProjMatrix_;
 
-	glUniformMatrix3fv(ccmUniformDataIn_, 1, GL_TRUE, params.combinedMatrix.data().data());
+	/* Pre-transpose matrix for GLES 2.0. */
+	Matrix<float, 3, 3> ccm = params.combinedMatrix.transpose();
+	glUniformMatrix3fv(ccmUniformDataIn_, 1, GL_FALSE, ccm.data().data());
 	LOG(Debayer, Debug) << " ccmUniformDataIn_ " << ccmUniformDataIn_ << " data " << params.combinedMatrix;
+
+	if (lscEnabled_ && params.lscLutVersion != lscLutVersion_) {
+		egl_.updateTexture2D(*eglImageLscLookup_, params.lscLut.data());
+		lscLutVersion_ = params.lscLutVersion;
+		glUniform1i(textureUniformLsc_, eglImageLscLookup_->texture_unit_uniform_id_);
+		LOG(Debayer, Debug) << "LSC texture updated to version " << lscLutVersion_.value_or(-1);
+	}
 
 	/*
 	 * 0 = Red, 1 = Green, 2 = Blue
@@ -484,6 +636,17 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	 */
 	glUniform1f(contrastExpUniformDataIn_, params.contrastExp);
 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
+
+	/*
+	 * Demosaicing strength
+	 */
+	glUniform1f(demosaicStrengthUniformDataIn_, params.demosaicStrength);
+	LOG(Debayer, Debug) << " demosaicStrengthUniformDataIn_ " << demosaicStrengthUniformDataIn_ << " data " << params.demosaicStrength;
+
+	/*
+	 * Chroma noise reduction
+	 */
+	glUniform1f(chromaDenoiseUniformDataIn_, params.chromaDenoise);
 
 	return;
 }
@@ -533,7 +696,7 @@ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optiona
 		return nullptr;
 	}
 	if (cache_miss)
-		egl_.createTexture2D(*eglImageIn, inMapped->value().planes()[0].data());
+		egl_.createTexture2D(*eglImageIn, inMapped->value().planes()[0].data(), GL_NEAREST);
 	else
 		egl_.updateTexture2D(*eglImageIn, inMapped->value().planes()[0].data());
 
@@ -585,10 +748,18 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (!eglImageOut)
 		return -ENOMEM;
 
-	egl_.attachTextureToFBO(*eglImageOut);
 	setShaderVariableValues(*eglImageIn, params);
 
-	glViewport(0, 0, width_, height_);
+	/* The LSC table is up to date once the variables are set. */
+	if (eglImageChroma_ && params.chromaDenoise > 0.0f &&
+	    renderChromaCells(params))
+		return -ENODEV;
+
+	egl_.attachTextureToFBO(*eglImageOut);
+
+	const Rectangle viewport = softwareIspViewport({ width_, height_ }, outputSize_,
+						       quadBayer_);
+	glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
 	glClear(GL_COLOR_BUFFER_BIT);
 	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
 
@@ -670,6 +841,27 @@ int DebayerEGL::start()
 	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
 		return -EINVAL;
 
+	if (lscEnabled_) {
+		constexpr unsigned int gridSize = DebayerParams::kLscGridSize;
+		constexpr unsigned int stride = gridSize * DebayerParams::kLscBytesPerCell;
+		eglImageLscLookup_.emplace(GL_RGBA,
+					   gridSize,
+					   gridSize,
+					   stride,
+					   GL_TEXTURE2,
+					   2);
+		egl_.createTexture2D(*eglImageLscLookup_, nullptr, GL_LINEAR);
+	}
+
+	if (chromaProgramId_) {
+		unsigned int width = width_ / 2;
+		unsigned int height = height_ / 2;
+
+		eglImageChroma_.emplace(GL_RGBA, width, height, width * 4,
+					GL_TEXTURE3, 3);
+		egl_.createTexture2D(*eglImageChroma_, nullptr, GL_LINEAR);
+	}
+
 	return 0;
 }
 
@@ -677,6 +869,14 @@ void DebayerEGL::stop()
 {
 	eglImageOutCache_.clear();
 	eglImageInCache_.clear();
+
+	eglImageLscLookup_.reset();
+	lscLutVersion_.reset();
+	eglImageChroma_.reset();
+
+	if (chromaProgramId_)
+		glDeleteProgram(chromaProgramId_);
+	chromaProgramId_ = 0;
 
 	if (programId_)
 		glDeleteProgram(programId_);
@@ -686,6 +886,15 @@ void DebayerEGL::stop()
 
 SizeRange DebayerEGL::sizes(PixelFormat inputFormat, const Size &inputSize)
 {
+	if (quadBayer_) {
+		if (!isQuadBayerInputFormatSupported(inputFormat) ||
+		    !isQuadBayerInputSizeSupported(inputSize))
+			return {};
+
+		Size logicalSize = quadBayerLogicalSize(inputSize);
+		return SizeRange(Size(2, 2), logicalSize, 2, 2);
+	}
+
 	Size patternSize = this->patternSize(inputFormat);
 	unsigned int borderHeight = patternSize.height;
 

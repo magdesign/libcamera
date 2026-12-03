@@ -35,7 +35,7 @@ struct StreamConfiguration;
 class SwStatsCpu
 {
 public:
-	SwStatsCpu(const CameraManager &cm);
+	SwStatsCpu(const CameraManager &cm, bool quadBayer = false);
 	~SwStatsCpu() = default;
 
 	/*
@@ -67,6 +67,7 @@ public:
 		    y >= (window_.y + window_.height))
 			return;
 
+		setAfRow(y - window_.y);
 		(this->*stats0_)(src, stats_[statsBufferIndex]);
 	}
 
@@ -79,6 +80,7 @@ public:
 		    y >= (window_.y + window_.height))
 			return;
 
+		setAfRow(y - window_.y);
 		(this->*stats2_)(src, stats_[statsBufferIndex]);
 	}
 
@@ -98,11 +100,13 @@ private:
 	/* Bayer 10 bpp packed */
 	void statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats);
 	void statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats);
+	void statsQuadRGGB10P(const uint8_t *src[], SwIspStats &stats);
 	/* Bayer 12 bpp packed */
 	void statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats);
 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
 
 	void processBayerFrame2(MappedFrameBuffer &in);
+	void processQuadBayerFrame(MappedFrameBuffer &in);
 
 	processFrameFn processFrame_;
 
@@ -115,11 +119,26 @@ private:
 
 	Rectangle window_;
 
+	/*
+	 * Autofocus sharpness is measured over the centre half of the window:
+	 * rows window_.height / 4 to 3 * window_.height / 4, and the matching
+	 * range of samples along each line.
+	 */
+	void setAfRow(unsigned int y)
+	{
+		afRow_ = y >= window_.height / 4 && y < window_.height * 3 / 4;
+	}
+	bool afRow_ = false;
+	unsigned int afSampleStart_ = 0;
+	unsigned int afSampleEnd_ = 0;
+
 	Size patternSize_;
 
 	unsigned int xShift_;
 	unsigned int stride_;
 	unsigned int sumShift_;
+	bool quadBayer_;
+	BayerFormat::Order quadBayerOrder_ = BayerFormat::RGGB;
 
 	std::vector<SwIspStats> stats_;
 	SharedMemObject<SwIspStats> sharedStats_;

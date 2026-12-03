@@ -74,7 +74,7 @@ public:
 	std::vector<Size> sizes(unsigned int mbusCode) const override;
 	Size resolution() const override;
 
-	V4L2SubdeviceFormat getFormat(Span<const unsigned int> mbusCodes,
+	V4L2SubdeviceFormat getFormat(std::span<const unsigned int> mbusCodes,
 				      const Size &size,
 				      const Size maxSize) const override;
 	int setFormat(V4L2SubdeviceFormat *format,
@@ -97,7 +97,7 @@ public:
 	Orientation mountingOrientation() const override { return mountingOrientation_; }
 
 	const ControlInfoMap &controls() const override;
-	ControlList getControls(Span<const uint32_t> ids) override;
+	ControlList getControls(std::span<const uint32_t> ids) override;
 	int setControls(ControlList *ctrls) override;
 
 	const std::vector<controls::draft::TestPatternModeEnum> &
@@ -141,7 +141,8 @@ private:
 	std::vector<controls::draft::TestPatternModeEnum> testPatternModes_;
 	controls::draft::TestPatternModeEnum testPatternMode_;
 
-	Size pixelArraySize_;
+	Rectangle pixelArrayArea_;
+	Rectangle readableArea_;
 	Rectangle activeArea_;
 	BayerFormat::Order cfaPattern_;
 	bool supportHFlips_;
@@ -431,7 +432,17 @@ std::optional<int> CameraSensorRaw::init()
 		return { ret };
 	}
 
-	pixelArraySize_ = rect.size();
+	/*
+	 * \todo Implement querying the physical sensor size based on pad 1,
+	 * stream 0. See
+	 * https://lore.kernel.org/linux-media/20260409201501.975242-23-sakari.ailus@linux.intel.com/
+	 */
+	LOG(CameraSensor, Warning) << "PixelArrayArea might be incorrect";
+	pixelArrayArea_ = Rectangle(0, 0,
+				    rect.x + rect.width,
+				    rect.y + rect.height);
+
+	readableArea_ = rect;
 
 	ret = subdev_->getSelection(streams_.image.sink, V4L2_SEL_TGT_CROP_DEFAULT,
 				    &activeArea_);
@@ -595,13 +606,13 @@ int CameraSensorRaw::initProperties()
 				<< v4l2Orientation << ", setting to External";
 			[[fallthrough]];
 		case V4L2_CAMERA_ORIENTATION_EXTERNAL:
-			propertyValue = properties::CameraLocationExternal;
+			propertyValue = properties::LocationExternal;
 			break;
 		case V4L2_CAMERA_ORIENTATION_FRONT:
-			propertyValue = properties::CameraLocationFront;
+			propertyValue = properties::LocationFront;
 			break;
 		case V4L2_CAMERA_ORIENTATION_BACK:
-			propertyValue = properties::CameraLocationBack;
+			propertyValue = properties::LocationBack;
 			break;
 		}
 		properties_.set(properties::Location, propertyValue);
@@ -617,14 +628,13 @@ int CameraSensorRaw::initProperties()
 		 * Cache the Transform associated with the camera mounting
 		 * rotation for later use in computeTransform().
 		 */
-		bool success;
-		mountingOrientation_ = orientationFromRotation(propertyValue, &success);
-		if (!success) {
+		auto mountingOrientation = orientationFromRotation(propertyValue);
+		if (!mountingOrientation)
 			LOG(CameraSensor, Warning)
 				<< "Invalid rotation of " << propertyValue
 				<< " degrees - ignoring";
-			mountingOrientation_ = Orientation::Rotate0;
-		}
+
+		mountingOrientation_ = mountingOrientation.value_or(Orientation::Rotate0);
 
 		properties_.set(properties::Rotation, propertyValue);
 	} else {
@@ -634,7 +644,8 @@ int CameraSensorRaw::initProperties()
 		mountingOrientation_ = Orientation::Rotate0;
 	}
 
-	properties_.set(properties::PixelArraySize, pixelArraySize_);
+	properties_.set(properties::PixelArrayArea, pixelArrayArea_);
+	properties_.set(properties::PixelArrayReadableArea, readableArea_);
 	properties_.set(properties::PixelArrayActiveAreas, { activeArea_ });
 
 	/* Color filter array pattern. */
@@ -642,20 +653,20 @@ int CameraSensorRaw::initProperties()
 
 	switch (cfaPattern_) {
 	case BayerFormat::BGGR:
-		cfa = properties::draft::BGGR;
+		cfa = properties::draft::ColorFilterArrangementBGGR;
 		break;
 	case BayerFormat::GBRG:
-		cfa = properties::draft::GBRG;
+		cfa = properties::draft::ColorFilterArrangementGBRG;
 		break;
 	case BayerFormat::GRBG:
-		cfa = properties::draft::GRBG;
+		cfa = properties::draft::ColorFilterArrangementGRBG;
 		break;
 	case BayerFormat::RGGB:
-		cfa = properties::draft::RGGB;
+		cfa = properties::draft::ColorFilterArrangementRGGB;
 		break;
 	case BayerFormat::MONO:
 	default:
-		cfa = properties::draft::MONO;
+		cfa = properties::draft::ColorFilterArrangementMONO;
 		break;
 	}
 
@@ -767,7 +778,7 @@ Size CameraSensorRaw::resolution() const
 }
 
 V4L2SubdeviceFormat
-CameraSensorRaw::getFormat(Span<const unsigned int> mbusCodes,
+CameraSensorRaw::getFormat(std::span<const unsigned int> mbusCodes,
 			   const Size &size, Size maxSize) const
 {
 	unsigned int desiredArea = size.width * size.height;
@@ -995,28 +1006,18 @@ int CameraSensorRaw::setEmbeddedDataEnabled(bool enable)
 int CameraSensorRaw::sensorInfo(IPACameraSensorInfo *info) const
 {
 	info->model = model();
+	info->pixelArrayArea = pixelArrayArea_;
 
 	/*
-	 * The active area size is a static property, while the crop
-	 * rectangle needs to be re-read as it depends on the sensor
-	 * configuration.
+	 * The active area is a static property, while the crop rectangle needs
+	 * to be re-read as it depends on the sensor configuration.
 	 */
-	info->activeAreaSize = { activeArea_.width, activeArea_.height };
+	info->activeArea = activeArea_;
 
 	int ret = subdev_->getSelection(streams_.image.sink, V4L2_SEL_TGT_CROP,
 					&info->analogCrop);
 	if (ret)
 		return ret;
-
-	/*
-	 * IPACameraSensorInfo::analogCrop::x and IPACameraSensorInfo::analogCrop::y
-	 * are defined relatively to the active pixel area, while V4L2's
-	 * TGT_CROP target is defined in respect to the full pixel array.
-	 *
-	 * Compensate it by subtracting the active area offset.
-	 */
-	info->analogCrop.x -= activeArea_.x;
-	info->analogCrop.y -= activeArea_.y;
 
 	/* The bit depth and image size depend on the currently applied format. */
 	V4L2SubdeviceFormat format{};
@@ -1027,7 +1028,7 @@ int CameraSensorRaw::sensorInfo(IPACameraSensorInfo *info) const
 	info->outputSize = format.size;
 
 	std::optional<int32_t> cfa = properties_.get(properties::draft::ColorFilterArrangement);
-	info->cfaPattern = cfa ? *cfa : properties::draft::RGB;
+	info->cfaPattern = cfa ? *cfa : properties::draft::ColorFilterArrangementRGB;
 
 	/*
 	 * Retrieve the pixel rate, line length and minimum/maximum frame
@@ -1113,7 +1114,7 @@ const ControlInfoMap &CameraSensorRaw::controls() const
 	return subdev_->controls();
 }
 
-ControlList CameraSensorRaw::getControls(Span<const uint32_t> ids)
+ControlList CameraSensorRaw::getControls(std::span<const uint32_t> ids)
 {
 	return subdev_->getControls(ids);
 }
@@ -1170,6 +1171,6 @@ std::string CameraSensorRaw::logPrefix() const
 	return "'" + entity_->name() + "'";
 }
 
-REGISTER_CAMERA_SENSOR(CameraSensorRaw, 0)
+REGISTER_CAMERA_SENSOR(CameraSensorRaw, -200)
 
 } /* namespace libcamera */

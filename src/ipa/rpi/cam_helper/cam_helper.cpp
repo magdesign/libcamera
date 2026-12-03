@@ -58,7 +58,7 @@ CamHelper::~CamHelper()
 {
 }
 
-void CamHelper::prepare(Span<const uint8_t> buffer,
+void CamHelper::prepare(std::span<const uint8_t> buffer,
 			Metadata &metadata)
 {
 	parseEmbeddedData(buffer, metadata);
@@ -206,11 +206,15 @@ unsigned int CamHelper::mistrustMetadataModeSwitch() const
 
 unsigned int CamHelper::getMinDebinFactor() const
 {
-	/* Most cameras require debinning from 2x2 binning upwards. */
-	return 2;
+	return cfaLayout_.minimumDebinFactor();
 }
 
-void CamHelper::parseEmbeddedData(Span<const uint8_t> buffer,
+void CamHelper::setCfaLayout(const libcamera::SensorCfaLayout &layout)
+{
+	cfaLayout_ = layout;
+}
+
+void CamHelper::parseEmbeddedData(std::span<const uint8_t> buffer,
 				  Metadata &metadata)
 {
 	MdParser::RegisterMap registers;

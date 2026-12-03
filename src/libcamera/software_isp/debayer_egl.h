@@ -9,6 +9,7 @@
 
 #pragma once
 
+#include <array>
 #include <deque>
 #include <memory>
 #include <stdint.h>
@@ -40,12 +41,14 @@ class CameraManager;
 class DebayerEGL : public Debayer
 {
 public:
-	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm, EGLDisplay display);
+	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
+		   EGLDisplay display, bool quadBayer = false);
 	~DebayerEGL();
 
 	int configure(const StreamConfiguration &inputCfg,
 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
-		      bool ccmEnabled) override;
+		      bool ccmEnabled,
+		      bool lscEnabled) override;
 
 	Size patternSize(PixelFormat inputFormat) override;
 
@@ -65,6 +68,8 @@ private:
 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
 	int getShaderVariableLocations();
+	int initChromaShader(const std::vector<std::string> &shaderEnv);
+	int renderChromaCells(const DebayerParams &params);
 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
@@ -82,6 +87,11 @@ private:
 	unsigned int inputBufferCount_;
 	unsigned int outputBufferCount_;
 
+	/* LSC lookup table */
+	bool lscEnabled_;
+	std::optional<eGLImage> eglImageLscLookup_;
+	std::optional<uint64_t> lscLutVersion_;
+
 	/* Shader parameters */
 	float firstRed_x_;
 	float firstRed_y_;
@@ -92,11 +102,15 @@ private:
 	GLint textureUniformStrideFactor_;
 	GLint textureUniformBayerFirstRed_;
 	GLint textureUniformProjMatrix_;
+	std::array<GLfloat, 8> textureCoordinates_;
 
 	GLint textureUniformBayerDataIn_;
 
 	/* Per-frame AWB gains */
 	GLint awbUniformDataIn_;
+
+	/* Lens shading correction */
+	GLint textureUniformLsc_;
 
 	/* Represent per-frame CCM as a uniform vector of floats 3 x 3 */
 	GLint ccmUniformDataIn_;
@@ -109,6 +123,34 @@ private:
 
 	/* Contrast */
 	GLint contrastExpUniformDataIn_;
+
+	/* Demosaicing strength */
+	GLint demosaicStrengthUniformDataIn_;
+
+	/* Chroma noise reduction strength */
+	GLint chromaDenoiseUniformDataIn_;
+	GLint chromaTextureUniform_;
+	GLint chromaSizeUniform_;
+
+	/*
+	 * Chroma noise reduction pre-pass, rendering the colour of each 2x2
+	 * Bayer cell to a half resolution texture
+	 */
+	GLuint chromaProgramId_ = 0;
+	std::optional<eGLImage> eglImageChroma_;
+	struct {
+		GLint vertex;
+		GLint texture;
+		GLint texY;
+		GLint size;
+		GLint step;
+		GLint firstRed;
+		GLint awb;
+		GLint blackLevel;
+		GLint lsc;
+		GLint projMatrix;
+		GLint strideFactor;
+	} chromaLoc_;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

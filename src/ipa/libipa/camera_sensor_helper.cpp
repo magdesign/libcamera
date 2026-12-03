@@ -358,11 +358,13 @@ std::vector<CameraSensorHelperFactoryBase *> &CameraSensorHelperFactoryBase::fac
 
 #ifndef __DOXYGEN__
 
+namespace {
+
 /*
  * Helper function to compute the m parameter of the exponential gain model
  * when the gain code is expressed in dB.
  */
-static constexpr double expGainDb(double step)
+constexpr double expGainDb(double step)
 {
 	constexpr double log2_10 = 3.321928094887362;
 
@@ -465,9 +467,6 @@ public:
 
 		return m * (1 << coarse) / (1.0 - (fine / d1) / d2);
 	}
-
-private:
-	static constexpr double kStep_ = 16;
 };
 REGISTER_CAMERA_SENSOR_HELPER("ar0144", CameraSensorHelperAr0144)
 
@@ -629,6 +628,19 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx355", CameraSensorHelperImx355)
 
+class CameraSensorHelperImx363 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx363()
+	{
+		/* 64 at 10 bits, measured with dark frames at 1x and 8x gain. */
+		blackLevel_ = 4096;
+		/* Sony 512-based analogue gain: 512 / (512 - code), code 0..480. */
+		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx363", CameraSensorHelperImx363)
+
 class CameraSensorHelperImx415 : public CameraSensorHelper
 {
 public:
@@ -737,6 +749,18 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("ov08x40", CameraSensorHelperOv08x40)
 
+class CameraSensorHelperMira220 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperMira220()
+	{
+		blackLevel_ = 3600;
+		/* gain is fixed to 1x, this is just a place holder. */
+		gain_ = AnalogueGainLinear{ 0, 2048, -1, 2048 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("mira220", CameraSensorHelperMira220)
+
 class CameraSensorHelperOv2685 : public CameraSensorHelper
 {
 public:
@@ -840,6 +864,23 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("ov64a40", CameraSensorHelperOv64a40)
 
+class CameraSensorHelperOv7251 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperOv7251()
+	{
+		/*
+		 * 16 at 10 bits, measured with dark frames (17-18 at 8x gain).
+		 * Other OV7251 tunings (Raspberry Pi) use 64; this module with
+		 * the mainline driver settings outputs 16.
+		 */
+		blackLevel_ = 1024;
+		/* Gain code in 1/16 steps (register 0x350a/0x350b). */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 16 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("ov7251", CameraSensorHelperOv7251)
+
 class CameraSensorHelperOv8858 : public CameraSensorHelper
 {
 public:
@@ -876,6 +917,32 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
 
+class CameraSensorHelperS5k3t1 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperS5k3t1()
+	{
+		/* 64 at 10 bits, measured with dark frames at 1x and 8x gain. */
+		blackLevel_ = 4096;
+		/* Samsung analogue gain code in 1/32 steps, 1x to 16x. */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("s5k3t1", CameraSensorHelperS5k3t1)
+
+class CameraSensorHelperS5k5e8 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperS5k5e8()
+	{
+		/* 64 at 10 bits, measured with dark frames at 1x and 8x gain. */
+		blackLevel_ = 4096;
+		/* Samsung analogue gain code in 1/32 steps, 1x to 16x. */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("s5k5e8", CameraSensorHelperS5k5e8)
+
 class CameraSensorHelperVd55g1 : public CameraSensorHelper
 {
 public:
@@ -899,6 +966,8 @@ public:
 	}
 };
 REGISTER_CAMERA_SENSOR_HELPER("vd56g3", CameraSensorHelperVd56g3)
+
+} /* namespace */
 
 #endif /* __DOXYGEN__ */
 

@@ -12,11 +12,13 @@
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
 #include <libcamera/base/log.h>
+#include <libcamera/base/utils.h>
 
 #include <libcamera/stream.h>
 
 #include "libcamera/internal/bayer_format.h"
 #include "libcamera/internal/mapped_framebuffer.h"
+#include "libcamera/internal/software_isp/quad_bayer.h"
 
 namespace libcamera {
 
@@ -159,13 +161,21 @@ namespace libcamera {
 
 LOG_DEFINE_CATEGORY(SwStatsCpu)
 
-SwStatsCpu::SwStatsCpu(const CameraManager &cm)
-	: sharedStats_("softIsp_stats"), bench_(cm, "CPU stats")
+SwStatsCpu::SwStatsCpu(const CameraManager &cm, bool quadBayer)
+	: quadBayer_(quadBayer), sharedStats_("softIsp_stats"), bench_(cm, "CPU stats")
 {
 	if (!sharedStats_)
 		LOG(SwStatsCpu, Error)
 			<< "Failed to create shared memory for statistics";
 }
+
+/*
+ * Hardcode the AWB stats saturation threshold to 95% of the maximum value.
+ *
+ * \todo Investigate if this should be made dynamic, based on sensor
+ * (non-)linearity and noise level.
+ */
+static constexpr unsigned int kSaturationThreshold = 0.95 * 256;
 
 static constexpr unsigned int kRedYMul = 77; /* 0.299 * 256 */
 static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
@@ -178,32 +188,49 @@ static constexpr unsigned int kBlueYMul = 29; /* 0.114 * 256 */
 	uint64_t sumR = 0;                \
 	uint64_t sumG = 0;                \
 	uint64_t sumB = 0;                \
-	pixel_t r0 = 0, r1 = 0, b0 = 0,   \
-		b1 = 0, g0 = 0, g1 = 0;   \
-	uint64_t sharpness = 0;
+	uint64_t nSamples = 0;            \
+                                          \
+	uint64_t yPrev1 = 0, yPrev2 = 0;  \
+	uint64_t yPrev3 = 0, yPrev4 = 0;  \
+	unsigned int sample = 0;          \
+	uint64_t sharpness = 0;           \
+	uint64_t sharpnessLuma = 0;
 
-#define SWSTATS_ACCUMULATE_LINE_STATS(div) \
-	sumR += r;                         \
-	sumG += g;                         \
-	sumB += b;                         \
-                                           \
-	yVal = r * kRedYMul;               \
-	yVal += g * kGreenYMul;            \
-	yVal += b * kBlueYMul;             \
+#define SWSTATS_ACCUMULATE_LINE_STATS(div)      \
+	if (r < kSaturationThreshold * (div) && \
+	    g < kSaturationThreshold * (div) && \
+	    b < kSaturationThreshold * (div)) { \
+		sumR += r;                      \
+		sumG += g;                      \
+		sumB += b;                      \
+		nSamples++;                     \
+	}                                       \
+                                                \
+	yVal = r * kRedYMul;                    \
+	yVal += g * kGreenYMul;                 \
+	yVal += b * kBlueYMul;                  \
 	stats.yHistogram[yVal * SwIspStats::kYHistogramSize / (256 * 256 * (div))]++; \
-	if (r0 != 0) \
-		sharpness += abs(r - 2 * r1 + r0) * kRedYMul + abs(g - 2 * g1 + g0) * kGreenYMul + abs(b - 2 * b1 + b0) * kBlueYMul; \
-	r0 = r1; \
-	g0 = g1; \
-	b0 = b1; \
-	r1 = r; \
-	g1 = g; \
-	b1 = b;
-#define SWSTATS_FINISH_LINE_STATS() \
-	stats.sum_.r() += sumR;     \
-	stats.sum_.g() += sumG;     \
-	stats.sum_.b() += sumB;     \
-	stats.sharpness += sharpness;
+                                                \
+	if (afRow_ && sample >= afSampleStart_ && sample < afSampleEnd_) { \
+		if (sample >= afSampleStart_ + 4) {   \
+			sharpness += utils::abs_diff(yVal + yPrev2, 2 * yPrev1); \
+			sharpness += utils::abs_diff(yVal + yPrev4, 2 * yPrev2); \
+		}                               \
+		sharpnessLuma += yVal;          \
+	}                                       \
+	yPrev4 = yPrev3;                        \
+	yPrev3 = yPrev2;                        \
+	yPrev2 = yPrev1;                        \
+	yPrev1 = yVal;                          \
+	sample++;
+
+#define SWSTATS_FINISH_LINE_STATS()        \
+	stats.sum_.r() += sumR;            \
+	stats.sum_.g() += sumG;            \
+	stats.sum_.b() += sumB;            \
+	stats.numPixels_ += nSamples;      \
+	stats.sharpness += sharpness;      \
+	stats.sharpnessLuma += sharpnessLuma;
 
 void SwStatsCpu::statsBGGR8Line0(const uint8_t *src[], SwIspStats &stats)
 {
@@ -334,6 +361,34 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
 	SWSTATS_FINISH_LINE_STATS()
 }
 
+void SwStatsCpu::statsQuadRGGB10P(const uint8_t *src[], SwIspStats &stats)
+{
+	const unsigned int widthInBytes = window_.width * 5 / 4;
+
+	SWSTATS_START_LINE_STATS(uint8_t)
+	(void)g2;
+
+	/* One logical RGGB tile occupies a 4x4 physical quad-cell block. */
+	for (unsigned int x = 0; x + 4 < widthInBytes; x += 10) {
+		auto rgb = normalizeQuadBayerTile(
+			[&](unsigned int cellX, unsigned int cellY) {
+				const unsigned int row = cellY * 2;
+				const unsigned int column = x + cellX * 2;
+				return static_cast<uint8_t>(
+					(src[row][column] + src[row][column + 1] +
+					 src[row + 1][column] + src[row + 1][column + 1]) /
+					4);
+			},
+			quadBayerOrder_);
+		r = rgb[0];
+		g = rgb[1];
+		b = rgb[2];
+		SWSTATS_ACCUMULATE_LINE_STATS(1)
+	}
+
+	SWSTATS_FINISH_LINE_STATS()
+}
+
 void SwStatsCpu::statsBGGR12PLine0(const uint8_t *src[], SwIspStats &stats)
 {
 	const uint8_t *src0 = src[1] + window_.x * 3 / 2;
@@ -402,8 +457,10 @@ void SwStatsCpu::startFrame(uint32_t frame)
 
 	for (auto &s : stats_) {
 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
+		s.numPixels_ = 0;
 		s.yHistogram.fill(0);
 		s.sharpness = 0;
+		s.sharpnessLuma = 0;
 	}
 }
 
@@ -420,11 +477,15 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 
 	if (valid) {
 		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
-		sharedStats_->sharpness = 0;
+		sharedStats_->numPixels_ = 0;
 		sharedStats_->yHistogram.fill(0);
+		sharedStats_->sharpness = 0;
+		sharedStats_->sharpnessLuma = 0;
 		for (const auto &s : stats_) {
-			sharedStats_->sharpness += s.sharpness;
 			sharedStats_->sum_ += s.sum_;
+			sharedStats_->numPixels_ += s.numPixels_;
+			sharedStats_->sharpness += s.sharpness;
+			sharedStats_->sharpnessLuma += s.sharpnessLuma;
 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
 				sharedStats_->yHistogram[j] += s.yHistogram[j];
 		}
@@ -486,6 +547,18 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 
 	BayerFormat bayerFormat =
 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+
+	if (quadBayer_) {
+		if (!isQuadBayerInputFormatSupported(inputCfg.pixelFormat) ||
+		    !isQuadBayerInputSizeSupported(inputCfg.size))
+			return -EINVAL;
+		quadBayerOrder_ = bayerFormat.order;
+		patternSize_ = { 4, 4 };
+		xShift_ = 0;
+		sumShift_ = 0;
+		processFrame_ = &SwStatsCpu::processQuadBayerFrame;
+		return 0;
+	}
 
 	if (bayerFormat.packing == BayerFormat::Packing::None &&
 	    setupStandardBayerOrder(bayerFormat.order) == 0) {
@@ -584,6 +657,14 @@ void SwStatsCpu::setWindow(const Rectangle &window)
 	window_.width = (window_.width > xShift_ ? window_.width - xShift_ : 0);
 	window_.width &= ~(patternSize_.width - 1);
 	window_.height &= ~(patternSize_.height - 1);
+
+	/*
+	 * The line statistics take one sample per 4 pixels (every other 2x2
+	 * block); use the centre half of them for the autofocus sharpness.
+	 */
+	unsigned int samples = window_.width / 4;
+	afSampleStart_ = samples / 4;
+	afSampleEnd_ = samples * 3 / 4;
 }
 
 void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
@@ -603,8 +684,23 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 		/* linePointers[0] is not used by any stats0_ functions */
 		linePointers[1] = src;
 		linePointers[2] = src + stride_;
+		setAfRow(y);
 		(this->*stats0_)(linePointers, stats_[0]);
 		src += stride_ * 2;
+	}
+}
+
+void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
+{
+	const uint8_t *src = in.planes()[0].data() + window_.y * stride_;
+	const uint8_t *rows[4];
+
+	for (unsigned int y = 0; y + 3 < window_.height; y += 8) {
+		for (unsigned int row = 0; row < 4; ++row)
+			rows[row] = src + row * stride_ + window_.x * 5 / 4;
+		setAfRow(y);
+		statsQuadRGGB10P(rows, stats_[0]);
+		src += stride_ * 8;
 	}
 }
 

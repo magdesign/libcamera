@@ -9,11 +9,11 @@
 
 #pragma once
 
+#include <span>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include <libcamera/base/log.h>
-#include <libcamera/base/span.h>
 #include <libcamera/base/thread.h>
 #include <libcamera/base/utils.h>
 
@@ -21,7 +21,9 @@
  * Workaround for build issues on Mesa <= 22.2, see
  * https://github.com/KhronosGroup/EGL-Registry/pull/130
  */
+#ifndef EGL_NO_X11
 #define EGL_NO_X11
+#endif
 
 #define EGL_EGLEXT_PROTOTYPES
 #include <EGL/egl.h>
@@ -109,8 +111,8 @@ public:
 
 	int createInputDMABufTexture2D(eGLImage &eglImage, int fd);
 	int createOutputDMABufTexture2D(eGLImage &eglImage, int fd);
-	void createTexture2D(eGLImage &eglImage, void *data);
-	void updateTexture2D(eGLImage &eglImage, void *data);
+	void createTexture2D(eGLImage &eglImage, const void *data, GLint filter);
+	void updateTexture2D(eGLImage &eglImage, const void *data);
 	void createOutputTexture2D(eGLImage &eglImage);
 
 	int attachTextureToFBO(eGLImage &eglImage);
@@ -118,10 +120,10 @@ public:
 
 	void pushEnv(std::vector<std::string> &shaderEnv, const char *str);
 
-	int compileVertexShader(GLuint &shaderId, Span<const unsigned char> shaderData,
-				Span<const std::string> shaderEnv);
-	int compileFragmentShader(GLuint &shaderId, Span<const unsigned char> shaderData,
-				  Span<const std::string> shaderEnv);
+	int compileVertexShader(GLuint &shaderId, std::span<const unsigned char> shaderData,
+				std::span<const std::string> shaderEnv);
+	int compileFragmentShader(GLuint &shaderId, std::span<const unsigned char> shaderData,
+				  std::span<const std::string> shaderEnv);
 	int linkProgram(GLuint &programId, GLuint fragmentshaderId, GLuint vertexshaderId);
 	void dumpShaderSource(GLuint shaderId);
 	void syncOutput();
@@ -140,8 +142,8 @@ private:
 	EGLDisplay display_ = EGL_NO_DISPLAY;
 	EGLContext context_ = EGL_NO_CONTEXT;
 
-	int compileShader(int shaderType, GLuint &shaderId, Span<const unsigned char> shaderData,
-			  Span<const std::string> shaderEnv);
+	int compileShader(int shaderType, GLuint &shaderId, std::span<const unsigned char> shaderData,
+			  std::span<const std::string> shaderEnv);
 
 	int createDMABufTexture2D(eGLImage &eglImage, int fd, bool output);
 

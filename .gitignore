@@ -7,6 +7,3 @@
 *.pyc
 __pycache__/
 venv/
-.vscode/
-.cache/
-compile_commands.json
