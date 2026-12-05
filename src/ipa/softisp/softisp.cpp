@@ -284,6 +284,9 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	ControlList ctrls(context_.sensorControls);
 	agc::prepareControls(ctrls, context_.camHelper.get(),
 			     frameContext.agc.exposure, frameContext.agc.gain);
+	/* Longer frames for exposures longer than the default frame allows */
+	if (context_.sensorControls.count(V4L2_CID_VBLANK))
+		ctrls.set(V4L2_CID_VBLANK, static_cast<int32_t>(frameContext.agc.vblank));
 
 	ControlList lensCtrls(context_.lensControls);
 	const std::optional<int32_t> &lensPosition = context_.activeState.lens.position;
