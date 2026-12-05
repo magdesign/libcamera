@@ -95,6 +95,9 @@ namespace agc {
  * \var Session::lineDuration
  * \brief Line duration for the streaming session
  *
+ * \var Session::exposureMargin
+ * \brief Time the sensor needs between the exposure and the frame length
+ *
  * \var Session::sensor
  * \brief Details of the sensor configuration
  *
@@ -309,6 +312,16 @@ namespace agc {
 int AgcAlgorithm::init(const ValueNode &tuningData, CameraSensorHelper *sensor,
 		       const ConfigurationParams &config)
 {
+	/*
+	 * The longest frame duration the automatic mode may use when the
+	 * application sets no FrameDurationLimits, in microseconds. Without
+	 * it the AGC stays within the sensor's default frame duration. With
+	 * it, the frames get no shorter than the default either: the frame
+	 * rate only drops when the scene is too dark for it.
+	 */
+	maxAutoFrameDuration_ = std::chrono::microseconds(
+		tuningData["maxFrameDuration"].get<uint32_t>(0));
+
 	if (sensor) {
 		auto &impl = impl_.emplace<AgcMeanLuminance>();
 		int ret = impl.parseTuningData(tuningData);
@@ -414,10 +427,19 @@ int AgcAlgorithm::configure(agc::Session &session, agc::ActiveState &state,
 	 * to know the limits for exposure time and analogue gain. As it depends
 	 * on the sensor, update it with the controls.
 	 *
-	 * \todo take VBLANK into account for maximum exposure time
+	 * The V4L2_CID_EXPOSURE limits are those of the default frame length.
+	 * Longer exposures are possible in longer frames: keep the margin the
+	 * sensor needs between frame length and exposure, and allow the
+	 * exposure the longest frame leaves.
 	 */
+	const int32_t exposureMargin =
+		std::max<int32_t>(static_cast<int32_t>(frameHeights[2]) - maxExposure, 0);
+	session.exposureMargin = exposureMargin * session.lineDuration;
 	session.minExposureTime = minExposure * session.lineDuration;
-	session.maxExposureTime = maxExposure * session.lineDuration;
+	session.maxExposureTime =
+		std::max<int32_t>(maxExposure,
+				  static_cast<int32_t>(frameHeights[1]) - exposureMargin) *
+		session.lineDuration;
 	session.minAnalogueGain = minGain;
 	session.maxAnalogueGain = maxGain;
 	session.defAnalogueGain = defGain;
@@ -435,8 +457,18 @@ int AgcAlgorithm::configure(agc::Session &session, agc::ActiveState &state,
 	state.autoExposureEnabled = session.autoAllowed;
 	state.autoGainEnabled = session.autoAllowed;
 	state.exposureValue = 0;
-	state.minFrameDuration = session.minFrameDuration;
-	state.maxFrameDuration = session.maxFrameDuration;
+	/*
+	 * Without FrameDurationLimits from the application, keep automatic
+	 * exposures within the default frame duration, or the longer one the
+	 * tuning allows, and then don't run faster than the default either.
+	 */
+	const utils::Duration defFrameDuration =
+		std::chrono::microseconds(frameDurations[2]);
+	state.minFrameDuration = maxAutoFrameDuration_ > 0s
+			       ? defFrameDuration : session.minFrameDuration;
+	state.maxFrameDuration = std::clamp<utils::Duration>(
+		std::max(defFrameDuration, maxAutoFrameDuration_),
+		session.minFrameDuration, session.maxFrameDuration);
 
 	/*
 	 * The IPA control maps keep their states, so the removal is necessary.
@@ -659,7 +691,8 @@ void AgcAlgorithm::queueRequest(const agc::Session &session, agc::ActiveState &s
  * \ref agc::FrameContext::gain "frameContext.gain" will be finalized
  * and may be used by the caller (see agc::prepareControls()).
  *
- * \todo Finalize \ref agc::FrameContext::vblank "frameContext.vblank" as well
+ * \ref agc::FrameContext::vblank "frameContext.vblank" is finalized by
+ * process(), to fit the exposure.
  *
  * \sa Algorithm::prepare()
  */
@@ -723,8 +756,17 @@ void AgcAlgorithm::process(const agc::Session &session, agc::ActiveState &state,
 			   agc::FrameContext &frameContext, std::optional<ProcessParams> &&params,
 			   ControlList &metadata)
 {
+	/*
+	 * The frame length must fit the exposure sent to the sensor with it,
+	 * frameContext.exposure, not the minimum frame duration or the new
+	 * exposure computed below, or the sensor clips the exposure.
+	 */
+	const utils::Duration frameDuration = std::max<utils::Duration>(
+		frameContext.minFrameDuration,
+		frameContext.exposure * session.lineDuration + session.exposureMargin);
+
 	if (!params) {
-		processFrameDuration(session, frameContext, frameContext.minFrameDuration);
+		processFrameDuration(session, frameContext, frameDuration);
 		fillMetadata(session, frameContext, metadata);
 		return;
 	}
@@ -746,9 +788,9 @@ void AgcAlgorithm::process(const agc::Session &session, agc::ActiveState &state,
 
 	if (frameContext.autoExposureEnabled) {
 		minExposureTime = session.minExposureTime;
-		maxExposureTime = std::clamp(frameContext.maxFrameDuration,
-					     session.minExposureTime,
-					     session.maxExposureTime);
+		maxExposureTime = std::clamp<utils::Duration>(
+			frameContext.maxFrameDuration - session.exposureMargin,
+			session.minExposureTime, session.maxExposureTime);
 	} else {
 		minExposureTime = lineDuration * frameContext.exposure;
 		maxExposureTime = minExposureTime;
@@ -828,12 +870,7 @@ void AgcAlgorithm::process(const agc::Session &session, agc::ActiveState &state,
 		<< "quantization-gain: " << state.automatic.quantizationGain << ", "
 		<< "digital-gain: " << state.automatic.digitalGain;
 
-	/*
-	 * Expand the target frame duration so that we do not run faster than
-	 * the minimum frame duration when we have short exposures.
-	 */
-	processFrameDuration(session, frameContext,
-			     std::max(frameContext.minFrameDuration, newExposureTime));
+	processFrameDuration(session, frameContext, frameDuration);
 
 	fillMetadata(session, frameContext, metadata);
 }

@@ -44,6 +44,7 @@ struct Session {
 	utils::Duration minFrameDuration;
 	utils::Duration maxFrameDuration;
 	utils::Duration lineDuration;
+	utils::Duration exposureMargin;
 
 	struct {
 		Size outputSize;
@@ -162,6 +163,7 @@ private:
 
 	std::variant<AgcMSV, AgcMeanLuminance> impl_;
 	CameraSensorHelper *sensor_ = nullptr;
+	utils::Duration maxAutoFrameDuration_;
 };
 
 } /* namespace ipa */
