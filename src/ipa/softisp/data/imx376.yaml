@@ -248,6 +248,8 @@ algorithms:
             yTarget: 0.6
   - Af:
       # LC898217XC voice coil, 10-bit range
-      scanRange: [ 0, 1023 ]
+      scanRange: [ 188, 1023 ]
       step: 70
+      # infinity focus, measured on a distant scene
+      defaultPosition: 258
 ...
