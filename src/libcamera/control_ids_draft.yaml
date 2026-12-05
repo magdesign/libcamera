@@ -294,4 +294,18 @@ controls:
         Currently identical to ANDROID_STATISTICS_FACE_IDS.
       size: [n]
 
+  - ToneBlackLevel:
+      type: float
+      direction: out
+      description: |
+        The black point the image processing applied to the frame, as a
+        fraction of the output range: output values up to it became black,
+        and the rest was stretched to the full range again.
+
+        It takes away the veil of light scattered in the lens. Applications
+        that develop raw frames of the same request themselves can apply it
+        to match the processed frames.
+
+        The ToneBlackLevel control can only be returned in metadata.
+
 ...
