@@ -641,6 +641,32 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx363", CameraSensorHelperImx363)
 
+class CameraSensorHelperImx371 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx371()
+	{
+		/* 64 at 10 bits, like the other Sony sensors of this family. */
+		blackLevel_ = 4096;
+		/* Sony 512-based analogue gain: 512 / (512 - code), code 0..480. */
+		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx371", CameraSensorHelperImx371)
+
+class CameraSensorHelperImx376 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx376()
+	{
+		/* 64 at 10 bits, like the other Sony sensors of this family. */
+		blackLevel_ = 4096;
+		/* Sony 512-based analogue gain: 512 / (512 - code), code 0..480. */
+		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx376", CameraSensorHelperImx376)
+
 class CameraSensorHelperImx415 : public CameraSensorHelper
 {
 public:
@@ -678,6 +704,19 @@ public:
 	}
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx477", CameraSensorHelperImx477)
+
+class CameraSensorHelperImx519 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx519()
+	{
+		/* 64 at 10 bits. */
+		blackLevel_ = 4096;
+		/* Sony 1024-based analogue gain: 1024 / (1024 - code), code 0..960. */
+		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx519", CameraSensorHelperImx519)
 
 class CameraSensorHelperImx662 : public CameraSensorHelper
 {
