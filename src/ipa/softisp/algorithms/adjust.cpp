@@ -43,6 +43,15 @@ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
  *   0 (default) for no black point
  * - blackPoint/strength: share of their brightness taken away, default 1
  * - blackPoint/max: highest black point in display values, default 0.15
+ * - blackPoint/zone: share of the brightness of the darkest AWB zone taken
+ *   away, 0 (default) for none; the zone means are taken after lens shading
+ *   correction, so the vignetted corners don't count as darkest
+ * - blackPoint/noiseFloor: list of { gain, level }: the display value that
+ *   black comes out at, before the S-curve, at that analogue gain. The
+ *   noise of dark areas is clipped at the black level and lifted by the
+ *   gamma curve, a grey veil that grows with the gain and that neither
+ *   single pixels nor zone means show. The black point is at least this
+ *   floor, interpolated over log2 of the gain.
  */
 int Adjust::init(IPAContext &context, const ValueNode &tuningData)
 {
@@ -51,6 +60,15 @@ int Adjust::init(IPAContext &context, const ValueNode &tuningData)
 	blackPointPercentile_ = std::clamp(blackPoint["percentile"].get<float>(0.0f), 0.0f, 0.5f);
 	blackPointStrength_ = std::clamp(blackPoint["strength"].get<float>(1.0f), 0.0f, 1.0f);
 	blackPointMax_ = std::clamp(blackPoint["max"].get<float>(0.15f), 0.0f, 0.5f);
+	blackPointZone_ = std::clamp(blackPoint["zone"].get<float>(0.0f), 0.0f, 1.0f);
+	noiseFloor_.clear();
+	for (const auto &point : blackPoint["noiseFloor"].asList()) {
+		const auto gain = point["gain"].get<double>();
+		const auto level = point["level"].get<double>();
+		if (gain && level && *gain > 0.0)
+			noiseFloor_.push_back({ std::log2(*gain), *level });
+	}
+	std::sort(noiseFloor_.begin(), noiseFloor_.end());
 
 	context.ctrlMap[&controls::Gamma] =
 		ControlInfo(0.1f, 10.0f, kDefaultGamma);
@@ -152,7 +170,8 @@ void Adjust::updateBlackPoint(const IPAContext &context,
 			      const IPAFrameContext &frameContext,
 			      const SwIspStats *stats)
 {
-	if (blackPointPercentile_ <= 0.0f || !stats->valid)
+	if ((blackPointPercentile_ <= 0.0f && blackPointZone_ <= 0.0f &&
+	     noiseFloor_.empty()) || !stats->valid)
 		return;
 
 	const SwIspStats::Histogram &histogram = stats->yHistogram;
@@ -182,10 +201,58 @@ void Adjust::updateBlackPoint(const IPAContext &context,
 	if (!std::isfinite(grey) || grey <= 0.0)
 		return;
 
-	const double display = std::pow(std::min(raw / grey, 1.0),
-					1.0 / context.activeState.knobs.gamma);
-	const float target = std::min(static_cast<float>(blackPointStrength_ * display),
-				      blackPointMax_);
+	const double gamma = context.activeState.knobs.gamma;
+	const double display = blackPointPercentile_ > 0.0f
+			     ? std::pow(std::min(raw / grey, 1.0), 1.0 / gamma) : 0.0;
+
+	/* The darkest zone, after lens shading correction, in display values. */
+	double zoneDisplay = 0.0;
+	if (blackPointZone_ > 0.0f) {
+		const auto &zoneGains = context.activeState.lscZoneGains;
+		double darkest = INFINITY;
+		for (unsigned int i = 0; i < stats->awbZones.size(); i++) {
+			const SwIspStats::AwbZone &zone = stats->awbZones[i];
+			if (zone.count == 0)
+				continue;
+			RGB<double> means{ { zone.r / static_cast<double>(zone.count) - black,
+					     zone.g / static_cast<double>(zone.count) - black,
+					     zone.b / static_cast<double>(zone.count) - black } };
+			means = means.max(0.0);
+			means *= zoneGains.size() == stats->awbZones.size()
+					 ? zoneGains[i]
+					 : context.activeState.lscGains;
+			darkest = std::min(darkest, 0.299 * means.r() + 0.587 * means.g() +
+							    0.114 * means.b());
+		}
+		if (std::isfinite(darkest))
+			zoneDisplay = std::pow(std::min(darkest / (256.0 - black) / grey, 1.0),
+					       1.0 / gamma);
+	}
+
+	/* The noise floor at the gain of the frame. */
+	double floor = 0.0;
+	if (!noiseFloor_.empty() && frameContext.sensor.gain > 0.0) {
+		const double g = std::log2(frameContext.sensor.gain);
+		if (g <= noiseFloor_.front().first) {
+			floor = noiseFloor_.front().second;
+		} else if (g >= noiseFloor_.back().first) {
+			floor = noiseFloor_.back().second;
+		} else {
+			for (unsigned int i = 0; i + 1 < noiseFloor_.size(); i++) {
+				const auto &[g0, l0] = noiseFloor_[i];
+				const auto &[g1, l1] = noiseFloor_[i + 1];
+				if (g <= g1) {
+					floor = l0 + (l1 - l0) * (g - g0) / (g1 - g0);
+					break;
+				}
+			}
+		}
+	}
+
+	const float target = std::min({ std::max({ static_cast<float>(blackPointStrength_ * display),
+						   static_cast<float>(blackPointZone_ * zoneDisplay),
+						   static_cast<float>(floor) }),
+				       blackPointMax_ });
 	blackPoint_ += 0.5f * (target - blackPoint_);
 }
 
@@ -199,6 +266,7 @@ void Adjust::process(IPAContext &context,
 
 	const auto &gamma = frameContext.gamma;
 	metadata.set(controls::Gamma, gamma);
+	metadata.set(controls::draft::ToneBlackLevel, blackPoint_);
 
 	const auto &contrast = frameContext.contrast;
 	metadata.set(controls::Contrast, contrast.value_or(kDefaultContrast));

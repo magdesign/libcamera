@@ -228,6 +228,16 @@ algorithms:
       blackPoint:
         percentile: 0.002
         strength: 1.0
+        # Take away most of the darkest zone, but at least the grey veil
+        # that the clipped noise of black areas makes: black output, lens
+        # covered, full resolution, 79 ms, before the S-curve.
+        zone: 0.7
+        noiseFloor:
+          - { gain: 1, level: 0.026 }
+          - { gain: 2, level: 0.032 }
+          - { gain: 4, level: 0.038 }
+          - { gain: 8, level: 0.044 }
+          - { gain: 16, level: 0.058 }
         max: 0.15
   - Agc:
       # The software ISP runs AGC on every fourth frame: 1 - (1 - 0.2)^4

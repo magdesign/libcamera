@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include <utility>
+#include <vector>
+
 #include "libcamera/internal/matrix.h"
 
 #include <libipa/interpolator.h>
@@ -52,6 +55,8 @@ private:
 	float blackPointPercentile_ = 0.0f;
 	float blackPointStrength_ = 1.0f;
 	float blackPointMax_ = 0.15f;
+	float blackPointZone_ = 0.0f;
+	std::vector<std::pair<double, double>> noiseFloor_;
 	float blackPoint_ = 0.0f;
 };
 
