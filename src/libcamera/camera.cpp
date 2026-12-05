@@ -1488,4 +1488,26 @@ void Camera::requestComplete(Request *request)
 	requestCompleted.emit(request);
 }
 
+#ifndef __DOXYGEN__
+/*
+ * Applications built against libcamera v0.8.0, such as the PipeWire plugin
+ * that distributions ship, call Camera::generateConfiguration() with a
+ * libcamera::Span, which became std::span afterwards. Keep that symbol: a
+ * function with the mangled name of the old member function forwards to the
+ * new one. The old Span held a pointer and a size, like std::span, and a
+ * member function and a free function that takes the object as its first
+ * argument are called the same way under the Itanium C++ ABI.
+ */
+__attribute__((visibility("default")))
+std::unique_ptr<CameraConfiguration>
+cameraGenerateConfigurationSpan(Camera *camera, std::span<const StreamRole> roles)
+	__asm__("_ZN9libcamera6Camera21generateConfigurationENS_4SpanIKNS_10StreamRoleELm18446744073709551615EEE");
+
+std::unique_ptr<CameraConfiguration>
+cameraGenerateConfigurationSpan(Camera *camera, std::span<const StreamRole> roles)
+{
+	return camera->generateConfiguration(roles);
+}
+#endif /* __DOXYGEN__ */
+
 } /* namespace libcamera */
