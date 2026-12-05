@@ -22,6 +22,7 @@
 
 #include "libcamera/internal/egl.h"
 #include "libcamera/internal/mapped_framebuffer.h"
+#include "libcamera/internal/sensor_cfa_layout.h"
 #include "libcamera/internal/software_isp/benchmark.h"
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
@@ -42,7 +43,8 @@ class DebayerEGL : public Debayer
 {
 public:
 	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
-		   EGLDisplay display, bool quadBayer = false);
+		   EGLDisplay display, bool quadBayer = false,
+		   SensorPdafPixels pdafPixels = {});
 	~DebayerEGL();
 
 	int configure(const StreamConfiguration &inputCfg,
@@ -160,6 +162,7 @@ private:
 	eGL egl_;
 	uint32_t width_;
 	uint32_t height_;
+	SensorPdafPixels pdafPixels_;
 	GLint glFormat_;
 	unsigned int bytesPerPixel_;
 	uint32_t shaderStridePixels_;

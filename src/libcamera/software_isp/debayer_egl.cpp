@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <assert.h>
 #include <memory>
+#include <sstream>
 #include <span>
 #include <stdlib.h>
 #include <string>
@@ -43,10 +44,13 @@ namespace libcamera {
  * \param[in] cm The camera manager
  * \param[in] display The EGL display to use
  * \param[in] quadBayer Whether the sensor uses 2x2 same-colour cells
+ * \param[in] pdafPixels Autofocus pixels the sensor leaves in its output
  */
 DebayerEGL::DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm,
-		       EGLDisplay display, bool quadBayer)
-	: Debayer(cm, quadBayer), stats_(std::move(stats)), egl_(display)
+		       EGLDisplay display, bool quadBayer,
+		       SensorPdafPixels pdafPixels)
+	: Debayer(cm, quadBayer), stats_(std::move(stats)), egl_(display),
+	  pdafPixels_(std::move(pdafPixels))
 {
 }
 
@@ -161,6 +165,34 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 
 	if (lscEnabled_)
 		egl_.pushEnv(shaderEnv, "#define APPLY_LSC");
+
+	/*
+	 * Replace the autofocus pixels of the sensor. Their positions only hold
+	 * for the sensor mode they were measured in, and only the packed Bayer
+	 * shader knows how to correct them.
+	 */
+	if (!quadBayer_ && pdafPixels_.appliesTo(Size(width_, height_))) {
+		/*
+		 * PDAF_FIND(phase, tap) sets tap to the offset from the centre
+		 * pixel, at the given phase within the tile, of an autofocus
+		 * pixel within two pixels of it.
+		 */
+		std::ostringstream tile, find;
+		tile << "#define PDAF_TILE vec2(" << pdafPixels_.tile.width
+		     << ".0, " << pdafPixels_.tile.height << ".0)";
+		find << "#define PDAF_FIND(phase, tap) { vec2 pdaf_d;";
+		for (const Point &p : pdafPixels_.pixels)
+			find << " pdaf_d = vec2(" << p.x << ".0, " << p.y
+			     << ".0) - (phase);"
+			     << " pdaf_d -= PDAF_TILE * floor(pdaf_d / PDAF_TILE + 0.5);"
+			     << " if (abs(pdaf_d.x) + abs(pdaf_d.y) <= 2.0) tap = pdaf_d;";
+		find << " }";
+		egl_.pushEnv(shaderEnv, tile.str().c_str());
+		egl_.pushEnv(shaderEnv, find.str().c_str());
+		LOG(Debayer, Debug) << "Correcting " << pdafPixels_.pixels.size()
+				    << " autofocus pixels per " << pdafPixels_.tile
+				    << " tile";
+	}
 
 	/*
 	 * Tell shaders how to re-order output taking account of how the pixels

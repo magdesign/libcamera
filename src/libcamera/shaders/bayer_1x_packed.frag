@@ -293,7 +293,28 @@ void main(void)
 	bool even_col = alternate.x < 1.0;
 	bool even_row = alternate.y < 1.0;
 
+#if defined(PDAF_TILE)
+	/*
+	 * Autofocus pixels of the sensor are replaced by the mean of their four
+	 * neighbours of the same colour. They lie at least four pixels apart,
+	 * so at most one of them is among the taps below, all within two
+	 * pixels of the centre: find it once here rather than testing every
+	 * fetch, which costs a branch around each texture read.
+	 */
+	vec2 pdaf_tap = vec2(99.0);
+	PDAF_FIND(mod(center_pixel, PDAF_TILE), pdaf_tap)
+	float pdaf_value = 0.0;
+	if (pdaf_tap.x < 99.0) {
+		vec2 p = center_pixel + pdaf_tap;
+		pdaf_value = 0.25 * (fetch_pixel(p + vec2(-2.0, 0.0)) +
+				     fetch_pixel(p + vec2(2.0, 0.0)) +
+				     fetch_pixel(p + vec2(0.0, -2.0)) +
+				     fetch_pixel(p + vec2(0.0, 2.0)));
+	}
+	#define fetch(x, y) (vec2(x, y) == pdaf_tap ? pdaf_value : fetch_pixel(center_pixel + vec2(x, y)))
+#else
 	#define fetch(x, y) fetch_pixel(center_pixel + vec2(x, y))
+#endif
 	float C = fetch(0.0, 0.0);
 	float A = fetch(0.0, -2.0) + fetch(0.0, 2.0);
 	float B = fetch(0.0, -1.0) + fetch(0.0, 1.0);
