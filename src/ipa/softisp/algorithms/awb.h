@@ -56,14 +56,20 @@ private:
 	std::optional<RGB<double>> greySearch(const IPAContext &context,
 					      const SwIspStats *stats) const;
 	double locusDistance(double &lr, double &lb, bool project) const;
+	double locusMired(double lr, double lb) const;
+	void locusAt(double mired, double &lr, double &lb) const;
+	void keepWarmth(double &lr, double &lb) const;
 
 	/* Grey surfaces under the colour gains curve: log(R/G), log(B/G). */
 	struct LocusPoint {
 		double lr;
 		double lb;
+		double mired;
 	};
 	std::vector<LocusPoint> locus_;
 	double greyDistance_ = 0.0;
+	double warmthReference_ = 0.0;
+	double warmthKeep_ = 0.0;
 	double greyMinWeight_ = 0.02;
 
 	/*

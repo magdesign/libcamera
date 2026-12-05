@@ -91,20 +91,31 @@ private:
  *   curve (the locus) to count as grey; 0 (default) disables the search
  * - greyMinWeight: share of the zone weight that must be grey, otherwise
  *   all zones are averaged and moved onto the locus, default 0.02
+ * - warmthReference: colour temperature in K below which the light is only
+ *   partly corrected, as cameras do to keep the mood of warm light; 0
+ *   (default) corrects every light fully. Needs the grey search.
+ * - warmthKeep: share of the difference to warmthReference, in mired, kept
+ *   as a cast: 0.5 renders a 2950 K light like a 3700 K one with a 5000 K
+ *   reference
  */
 int Awb::init(IPAContext &context, const ValueNode &tuningData)
 {
 	greyDistance_ = tuningData["greyDistance"].get<double>(0.0);
 	greyMinWeight_ = tuningData["greyMinWeight"].get<double>(0.02);
+	const double reference = tuningData["warmthReference"].get<double>(0.0);
+	warmthReference_ = reference > 0.0 ? 1e6 / reference : 0.0;
+	warmthKeep_ = std::clamp(tuningData["warmthKeep"].get<double>(0.0), 0.0, 1.0);
 
 	locus_.clear();
 	if (greyDistance_ > 0.0) {
 		for (const auto &point : tuningData["colourGains"].asList()) {
 			auto gains = point["gains"].get<std::vector<double>>();
+			const double ct = point["ct"].get<double>(0.0);
 			if (!gains || gains->size() != 2 || (*gains)[0] <= 0.0 ||
-			    (*gains)[1] <= 0.0)
+			    (*gains)[1] <= 0.0 || ct <= 0.0)
 				continue;
-			locus_.push_back({ -std::log((*gains)[0]), -std::log((*gains)[1]) });
+			locus_.push_back({ -std::log((*gains)[0]), -std::log((*gains)[1]),
+					   1e6 / ct });
 		}
 		if (locus_.size() < 2) {
 			LOG(IPASoftIspAwb, Warning)
@@ -149,6 +160,77 @@ double Awb::locusDistance(double &lr, double &lb, bool project) const
 		lb = bestLb;
 	}
 	return best;
+}
+
+/*
+ * Colour temperature, in mired, of the locus point nearest to (lr, lb),
+ * interpolated along the segment it lies on.
+ */
+double Awb::locusMired(double lr, double lb) const
+{
+	double best = INFINITY;
+	double mired = locus_.front().mired;
+
+	for (unsigned int i = 0; i + 1 < locus_.size(); i++) {
+		const LocusPoint &a = locus_[i];
+		const LocusPoint &b = locus_[i + 1];
+		const double dr = b.lr - a.lr;
+		const double db = b.lb - a.lb;
+		const double length2 = dr * dr + db * db;
+		double t = length2 > 0.0 ? ((lr - a.lr) * dr + (lb - a.lb) * db) / length2 : 0.0;
+		t = std::clamp(t, 0.0, 1.0);
+		const double d = std::hypot(lr - (a.lr + t * dr), lb - (a.lb + t * db));
+		if (d < best) {
+			best = d;
+			mired = a.mired + t * (b.mired - a.mired);
+		}
+	}
+
+	return mired;
+}
+
+/* The locus point at a colour temperature in mired, clamped to its ends. */
+void Awb::locusAt(double mired, double &lr, double &lb) const
+{
+	const LocusPoint *a = &locus_.front();
+	const LocusPoint *b = &locus_.back();
+
+	for (unsigned int i = 0; i + 1 < locus_.size(); i++) {
+		const double lo = std::min(locus_[i].mired, locus_[i + 1].mired);
+		const double hi = std::max(locus_[i].mired, locus_[i + 1].mired);
+		if (mired >= lo && mired <= hi) {
+			a = &locus_[i];
+			b = &locus_[i + 1];
+			break;
+		}
+	}
+
+	double t = b->mired != a->mired ? (mired - a->mired) / (b->mired - a->mired) : 0.0;
+	t = std::clamp(t, 0.0, 1.0);
+	lr = a->lr + t * (b->lr - a->lr);
+	lb = a->lb + t * (b->lb - a->lb);
+}
+
+/*
+ * Correct light warmer than warmthReference only partly: move the colour
+ * that is made neutral along the locus towards the reference, so that a
+ * share of the warm cast stays, as the eye sees it under such light.
+ */
+void Awb::keepWarmth(double &lr, double &lb) const
+{
+	if (warmthReference_ <= 0.0 || warmthKeep_ <= 0.0)
+		return;
+
+	const double mired = locusMired(lr, lb);
+	if (mired <= warmthReference_)
+		return;
+
+	const double render = mired - warmthKeep_ * (mired - warmthReference_);
+	double fromLr, fromLb, toLr, toLb;
+	locusAt(mired, fromLr, fromLb);
+	locusAt(render, toLr, toLb);
+	lr += toLr - fromLr;
+	lb += toLb - fromLb;
 }
 
 /*
@@ -220,6 +302,8 @@ std::optional<RGB<double>> Awb::greySearch(const IPAContext &context,
 		lb = allLb / all;
 		locusDistance(lr, lb, true);
 	}
+
+	keepWarmth(lr, lb);
 
 	return RGB<double>{ { std::exp(lr), 1.0, std::exp(lb) } };
 }
