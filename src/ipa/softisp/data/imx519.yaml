@@ -18,6 +18,11 @@ algorithms:
       # light sources below, not on the mean of a scene full of wood or
       # bricks, and never leave the colours of real light sources.
       greyDistance: 0.15
+      # Keep a quarter of the cast of warm light, in mired towards 5000 K:
+      # a 2950 K room looks warm, as it does to the eye, not grey-blue
+      # (compared with an Android phone in the same room).
+      warmthReference: 5000
+      warmthKeep: 0.25
       colourGains:
         - ct: 2300
           gains: [ 0.9514, 3.9263 ]
@@ -230,6 +235,10 @@ algorithms:
       # Lamps on the 50 Hz mains flicker every 10 ms: keep longer exposure
       # times to whole periods, or video shows rolling bands (8333 for 60 Hz).
       flickerPeriod: 10000
+      # In the dark, lengthen the frames down to 15 fps for exposures up to
+      # 60 ms (whole flicker periods), instead of stopping at one frame of
+      # the mode's default rate.
+      maxFrameDuration: 66667
       AeConstraintMode:
         Normal:
           lower:

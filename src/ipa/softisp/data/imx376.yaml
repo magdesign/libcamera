@@ -233,6 +233,10 @@ algorithms:
       # Lamps on the 50 Hz mains flicker every 10 ms: keep longer exposure
       # times to whole periods, or video shows rolling bands (8333 for 60 Hz).
       flickerPeriod: 10000
+      # In the dark, lengthen the frames down to 15 fps for exposures up to
+      # 60 ms (whole flicker periods), instead of stopping at one frame of
+      # the mode's default rate.
+      maxFrameDuration: 66667
       AeConstraintMode:
         Normal:
           lower:
