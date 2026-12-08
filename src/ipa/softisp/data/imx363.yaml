@@ -117,9 +117,28 @@ algorithms:
       # as black (at most 0.15 of the display range) and add an S-curve.
       toneContrast: 0.3
       blackPoint:
-        percentile: 0.002
+        percentile: 0.02
         strength: 1.0
         max: 0.15
+      # Automatic levels: stretch scenes whose brightest 0.5 % stay below
+      # white (never more than to 0.85 of the range), move the median half
+      # way towards 0.36, and give flat scenes more S-curve than wide ones.
+      # Matched to an Android picture of a lamp-lit kitchen: black at the
+      # darkest 2 % (darkest 0.5 % at 3 of 255, Android 4), median 93
+      # (Android 87); the darkest 0.2 % and a median of 0.45 looked hazy.
+      whitePoint:
+        percentile: 0.005
+        min: 0.85
+      midtone:
+        target: 0.36
+        strength: 0.5
+        min: 0.8
+        max: 1.25
+      autoContrast:
+        min: 0.15
+        max: 0.45
+        flat: 0.5
+        wide: 0.9
   - Agc:
       # The software ISP runs AGC on every fourth frame: 1 - (1 - 0.2)^4
       speed: 0.6
