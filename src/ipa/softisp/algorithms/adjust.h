@@ -49,6 +49,9 @@ private:
 	void updateBlackPoint(const IPAContext &context,
 			      const IPAFrameContext &frameContext,
 			      const SwIspStats *stats);
+	void updateLevels(const IPAContext &context,
+			  const IPAFrameContext &frameContext,
+			  const SwIspStats *stats);
 
 	/* Tone curve on the display values, see init(). */
 	float toneContrast_ = 0.0f;
@@ -58,6 +61,21 @@ private:
 	float blackPointZone_ = 0.0f;
 	std::vector<std::pair<double, double>> noiseFloor_;
 	float blackPoint_ = 0.0f;
+
+	/* Automatic levels from the luminance histogram, see init(). */
+	float whitePercentile_ = 0.0f;
+	float whiteMin_ = 1.0f;
+	float midTarget_ = 0.0f;
+	float midStrength_ = 0.0f;
+	float midMin_ = 1.0f;
+	float midMax_ = 1.0f;
+	float contrastMin_ = 0.0f;
+	float contrastMax_ = 0.0f;
+	float spreadFlat_ = 0.5f;
+	float spreadWide_ = 0.9f;
+	float whitePoint_ = 1.0f;
+	float midExponent_ = 1.0f;
+	float contrast_ = 0.0f;
 };
 
 } /* namespace ipa::softisp::algorithms */

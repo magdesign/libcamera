@@ -56,6 +56,36 @@ LOG_DEFINE_CATEGORY(IPASoftIspAdjust)
 int Adjust::init(IPAContext &context, const ValueNode &tuningData)
 {
 	toneContrast_ = std::clamp(tuningData["toneContrast"].get<float>(0.0f), 0.0f, 1.0f);
+
+	/*
+	 * Automatic levels, all optional; without them the curve is the gamma
+	 * curve with the black point and the fixed toneContrast:
+	 *
+	 * whitePoint: the brightest given fraction of the pixels is mapped to
+	 *   white, so that flat or dim scenes use the whole range; never below
+	 *   min, and nothing changes when the highlights already reach white.
+	 * midtone: an exponent between the black and white points that moves
+	 *   the median towards target, by strength (0..1), within min..max.
+	 * autoContrast: the S-curve strength follows the spread of the scene,
+	 *   max for a spread (5 % to 95 % of the pixels, after the levels) of
+	 *   flat or less, min from wide on: flat scenes get contrast, wide
+	 *   ones keep their shadows and highlights.
+	 */
+	const ValueNode &whitePoint = tuningData["whitePoint"];
+	whitePercentile_ = std::clamp(whitePoint["percentile"].get<float>(0.0f), 0.0f, 0.2f);
+	whiteMin_ = std::clamp(whitePoint["min"].get<float>(0.8f), 0.5f, 1.0f);
+
+	const ValueNode &midtone = tuningData["midtone"];
+	midTarget_ = std::clamp(midtone["target"].get<float>(0.0f), 0.0f, 0.9f);
+	midStrength_ = std::clamp(midtone["strength"].get<float>(0.5f), 0.0f, 1.0f);
+	midMin_ = std::clamp(midtone["min"].get<float>(0.75f), 0.25f, 1.0f);
+	midMax_ = std::clamp(midtone["max"].get<float>(1.25f), 1.0f, 4.0f);
+
+	const ValueNode &autoContrast = tuningData["autoContrast"];
+	contrastMin_ = std::clamp(autoContrast["min"].get<float>(toneContrast_), 0.0f, 1.0f);
+	contrastMax_ = std::clamp(autoContrast["max"].get<float>(toneContrast_), contrastMin_, 1.0f);
+	spreadFlat_ = std::clamp(autoContrast["flat"].get<float>(0.5f), 0.05f, 0.95f);
+	spreadWide_ = std::clamp(autoContrast["wide"].get<float>(0.9f), spreadFlat_ + 0.01f, 1.0f);
 	const ValueNode &blackPoint = tuningData["blackPoint"];
 	blackPointPercentile_ = std::clamp(blackPoint["percentile"].get<float>(0.0f), 0.0f, 0.5f);
 	blackPointStrength_ = std::clamp(blackPoint["strength"].get<float>(1.0f), 0.0f, 1.0f);
@@ -87,6 +117,9 @@ int Adjust::configure(IPAContext &context,
 	context.activeState.knobs.contrast = std::optional<float>();
 	context.activeState.knobs.saturation = std::optional<float>();
 	blackPoint_ = 0.0f;
+	whitePoint_ = 1.0f;
+	midExponent_ = 1.0f;
+	contrast_ = toneContrast_;
 
 	return 0;
 }
@@ -156,7 +189,9 @@ void Adjust::prepare(IPAContext &context,
 	params->contrastExp = tan(std::clamp(contrast * M_PI_4, 0.0, M_PI_2 - 0.00001));
 
 	params->toneBlack = blackPoint_;
-	params->toneContrast = toneContrast_;
+	params->toneWhite = std::max(whitePoint_, blackPoint_ + 0.25f);
+	params->toneMid = midExponent_;
+	params->toneContrast = contrast_;
 }
 
 /*
@@ -256,6 +291,91 @@ void Adjust::updateBlackPoint(const IPAContext &context,
 	blackPoint_ += 0.5f * (target - blackPoint_);
 }
 
+void Adjust::updateLevels(const IPAContext &context,
+			  const IPAFrameContext &frameContext,
+			  const SwIspStats *stats)
+{
+	if ((whitePercentile_ <= 0.0f && midTarget_ <= 0.0f &&
+	     contrastMax_ <= contrastMin_) || !stats->valid)
+		return;
+
+	const SwIspStats::Histogram &histogram = stats->yHistogram;
+	const double total = std::accumulate(histogram.begin(), histogram.end(), 0.0);
+	if (total == 0.0)
+		return;
+
+	const double black = context.activeState.blc.level;
+	const RGB<double> &gains = frameContext.awb.gains;
+	const double grey = 0.299 / gains.r() + 0.587 / gains.g() + 0.114 / gains.b();
+	if (!std::isfinite(grey) || grey <= 0.0)
+		return;
+	const double gamma = context.activeState.knobs.gamma;
+	const double binWidth = 256.0 / histogram.size();
+
+	/*
+	 * Display value (after the gamma curve, for a grey surface with the
+	 * white balance gains, as for the black point) below which the given
+	 * fraction of the pixels lies.
+	 */
+	auto display = [&](double fraction) {
+		const double wanted = total * fraction;
+		double below = 0.0;
+		double level = 256.0;
+		for (unsigned int i = 0; i < histogram.size(); i++) {
+			if (histogram[i] && below + histogram[i] >= wanted) {
+				level = (i + (wanted - below) / histogram[i]) * binWidth;
+				break;
+			}
+			below += histogram[i];
+		}
+		const double raw = std::max(0.0, (level - black) / (256.0 - black));
+		return std::pow(std::min(raw / grey, 1.0), 1.0 / gamma);
+	};
+
+	/*
+	 * White point: stretch scenes whose brightest pixels stay below white.
+	 * Highlights that reach white keep it at 1.0, so nothing clips.
+	 */
+	float white = 1.0f;
+	if (whitePercentile_ > 0.0f)
+		white = std::clamp(static_cast<float>(display(1.0 - whitePercentile_)),
+				   whiteMin_, 1.0f);
+	white = std::max(white, blackPoint_ + 0.25f);
+	whitePoint_ += 0.5f * (white - whitePoint_);
+
+	const double range = whitePoint_ - blackPoint_;
+	auto levelled = [&](double value) {
+		return std::clamp((value - blackPoint_) / range, 0.0, 1.0);
+	};
+
+	/* Midtones: move the median part of the way towards the target. */
+	float exponent = 1.0f;
+	if (midTarget_ > 0.0f) {
+		const double median = levelled(display(0.5));
+		if (median > 0.01 && median < 0.99) {
+			const double full = std::log(midTarget_) / std::log(median);
+			exponent = std::clamp(static_cast<float>(std::pow(full, midStrength_)),
+					      midMin_, midMax_);
+		}
+	}
+	/* Smoothed on the log scale, like a gain. */
+	midExponent_ *= std::pow(exponent / midExponent_, 0.5f);
+
+	/* S-curve: more for flat scenes, less for wide ones. */
+	if (contrastMax_ > contrastMin_) {
+		const double low = std::pow(levelled(display(0.05)), midExponent_);
+		const double high = std::pow(levelled(display(0.95)), midExponent_);
+		const double flatness = std::clamp((spreadWide_ - (high - low)) /
+						   (spreadWide_ - spreadFlat_), 0.0, 1.0);
+		const float target = contrastMin_ + flatness * (contrastMax_ - contrastMin_);
+		contrast_ += 0.5f * (target - contrast_);
+	}
+
+	LOG(IPASoftIspAdjust, Debug)
+		<< "Levels: black " << blackPoint_ << " white " << whitePoint_
+		<< " midtone exponent " << midExponent_ << " contrast " << contrast_;
+}
+
 void Adjust::process(IPAContext &context,
 		     [[maybe_unused]] const uint32_t frame,
 		     IPAFrameContext &frameContext,
@@ -263,6 +383,7 @@ void Adjust::process(IPAContext &context,
 		     ControlList &metadata)
 {
 	updateBlackPoint(context, frameContext, stats);
+	updateLevels(context, frameContext, stats);
 
 	const auto &gamma = frameContext.gamma;
 	metadata.set(controls::Gamma, gamma);
