@@ -49,6 +49,18 @@ namespace libcamera {
  */
 
 /**
+ * \var DebayerParams::toneWhite
+ * \brief Display value mapped to white after the gamma curve
+ */
+
+/**
+ * \var DebayerParams::toneMid
+ * \brief Exponent on the display values between the black and white points
+ *
+ * Values below 1.0 brighten the midtones, values above 1.0 darken them.
+ */
+
+/**
  * \var DebayerParams::toneContrast
  * \brief Blend of an S-curve over the display values after the black point
  */

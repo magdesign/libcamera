@@ -30,6 +30,8 @@ uniform vec3            blacklevel;
 uniform float           gamma;
 uniform float           contrastExp;
 uniform float           tone_black;
+uniform float           tone_white;
+uniform float           tone_mid;
 uniform float           tone_contrast;
 
 #if defined(APPLY_LSC)
@@ -163,8 +165,9 @@ void main(void) {
     /* Apply gamma after colour correction */
     rgb = pow(rgb, vec3(gamma));
 
-    /* Black point and S-curve on the display values */
-    rgb = clamp((rgb - tone_black) / (1.0 - tone_black), 0.0, 1.0);
+    /* Black and white points, midtones and S-curve on the display values */
+    rgb = clamp((rgb - tone_black) / (tone_white - tone_black), 0.0, 1.0);
+    rgb = pow(rgb, vec3(tone_mid));
     rgb = mix(rgb, rgb * rgb * (3.0 - 2.0 * rgb), tone_contrast);
 
 #if defined (SWAP_BLUE)

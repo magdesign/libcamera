@@ -973,9 +973,10 @@ void DebayerCpu::updateGammaTable(const DebayerParams &params)
 		else
 			normalized = 1.0 - 0.5 * std::pow((1.0 - normalized) / 0.5, contrastExp);
 		normalized = std::pow(normalized, gamma);
-		/* Black point and S-curve on the display value */
+		/* Black and white points, midtones and S-curve on the display value */
 		normalized = std::clamp((normalized - params.toneBlack) /
-					(1.0f - params.toneBlack), 0.0f, 1.0f);
+					(params.toneWhite - params.toneBlack), 0.0f, 1.0f);
+		normalized = std::pow(normalized, params.toneMid);
 		const float s = normalized * normalized * (3.0f - 2.0f * normalized);
 		normalized += params.toneContrast * (s - normalized);
 		value = UINT8_MAX * normalized;
@@ -989,6 +990,8 @@ void DebayerCpu::updateLookupTables(const DebayerParams &params)
 		params.blackLevel != params_.blackLevel ||
 		params.contrastExp != params_.contrastExp ||
 		params.toneBlack != params_.toneBlack ||
+		params.toneWhite != params_.toneWhite ||
+		params.toneMid != params_.toneMid ||
 		params.toneContrast != params_.toneContrast;
 	if (gammaUpdateNeeded)
 		updateGammaTable(params);

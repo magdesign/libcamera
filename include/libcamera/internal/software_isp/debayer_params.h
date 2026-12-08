@@ -26,6 +26,8 @@ struct DebayerParams {
 	float gamma = 1.0;
 	float contrastExp = 1.0;
 	float toneBlack = 0.0;
+	float toneWhite = 1.0;
+	float toneMid = 1.0;
 	float toneContrast = 0.0;
 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
 	float demosaicStrength = 1.0;

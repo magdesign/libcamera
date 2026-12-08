@@ -116,6 +116,8 @@ int DebayerEGL::getShaderVariableLocations(void)
 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
 	toneBlackUniformDataIn_ = glGetUniformLocation(programId_, "tone_black");
+	toneWhiteUniformDataIn_ = glGetUniformLocation(programId_, "tone_white");
+	toneMidUniformDataIn_ = glGetUniformLocation(programId_, "tone_mid");
 	toneContrastUniformDataIn_ = glGetUniformLocation(programId_, "tone_contrast");
 	demosaicStrengthUniformDataIn_ = glGetUniformLocation(programId_, "demosaic_strength");
 	chromaDenoiseUniformDataIn_ = glGetUniformLocation(programId_, "chroma_denoise");
@@ -672,9 +674,11 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
 
 	/*
-	 * Black point and S-curve after the gamma curve
+	 * Black and white points, midtones and S-curve after the gamma curve
 	 */
 	glUniform1f(toneBlackUniformDataIn_, params.toneBlack);
+	glUniform1f(toneWhiteUniformDataIn_, params.toneWhite);
+	glUniform1f(toneMidUniformDataIn_, params.toneMid);
 	glUniform1f(toneContrastUniformDataIn_, params.toneContrast);
 
 	/*
