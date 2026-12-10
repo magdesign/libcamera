@@ -7,7 +7,14 @@
 
 #include "agc.h"
 
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <span>
+
 #include <libcamera/base/log.h>
+
+#include <libcamera/control_ids.h>
 
 #include <libipa/histogram.h>
 
@@ -47,8 +54,18 @@ private:
 
 } /* namespace */
 
+/*
+ * Share of the metering region in the histogram the exposure is chosen
+ * from. The rest is the whole picture, so that a face in front of a window
+ * is exposed for the face without ignoring the window altogether.
+ */
+static constexpr double kMeteringRegionShare = 0.75;
+
 int Agc::init(IPAContext &context, const ValueNode &tuningData)
 {
+	context.ctrlMap[&controls::draft::MeteringRegion] =
+		ControlInfo(0.0f, 1.0f, 0.0f);
+
 	return agc_.init(tuningData, context.camHelper.get(), {
 		.sensorInfo = context.sensorInfo,
 		.sensorControls = context.sensorControls,
@@ -68,7 +85,67 @@ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &co
 void Agc::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		       IPAFrameContext &frameContext, const ControlList &controls)
 {
+	const auto &region = controls.get(controls::draft::MeteringRegion);
+	if (region) {
+		const std::span<const float, 4> &r = *region;
+		if (r[2] > 0.0f && r[3] > 0.0f)
+			context.activeState.meteringRegion = { r[0], r[1], r[2], r[3] };
+		else
+			context.activeState.meteringRegion.reset();
+	}
+
 	agc_.queueRequest(context.configuration.agc, context.activeState.agc, frameContext.agc, controls);
+}
+
+/*
+ * Add the luminance of the AWB zones under the metering region to the
+ * histogram, with kMeteringRegionShare of the total weight: mean and
+ * constraints of the AGC then mostly follow the region.
+ */
+static void addMeteringRegion(SwIspStats::Histogram &histogram,
+			      const SwIspStats *stats,
+			      const std::array<float, 4> &region)
+{
+	static constexpr unsigned int kX = SwIspStats::kAwbZonesX;
+	static constexpr unsigned int kY = SwIspStats::kAwbZonesY;
+
+	const unsigned int x0 = std::clamp<int>(std::floor(region[0] * kX), 0, kX - 1);
+	const unsigned int y0 = std::clamp<int>(std::floor(region[1] * kY), 0, kY - 1);
+	const unsigned int x1 = std::clamp<int>(std::ceil((region[0] + region[2]) * kX), x0 + 1, kX);
+	const unsigned int y1 = std::clamp<int>(std::ceil((region[1] + region[3]) * kY), y0 + 1, kY);
+
+	SwIspStats::Histogram zones{};
+	uint64_t zoneTotal = 0;
+	for (unsigned int y = y0; y < y1; y++) {
+		for (unsigned int x = x0; x < x1; x++) {
+			const SwIspStats::AwbZone &zone = stats->awbZones[y * kX + x];
+			if (!zone.count)
+				continue;
+			const double luma = (0.299 * zone.r + 0.587 * zone.g +
+					     0.114 * zone.b) / zone.count;
+			const unsigned int bin = std::min<unsigned int>(
+				luma * histogram.size() / 256.0, histogram.size() - 1);
+			zones[bin] += zone.count;
+			zoneTotal += zone.count;
+		}
+	}
+	if (!zoneTotal)
+		return;
+
+	uint64_t total = 0;
+	for (uint32_t count : histogram)
+		total += count;
+	if (!total)
+		return;
+
+	/*
+	 * Scale the two so that the region holds its share of a total that
+	 * stays about the size of the frame's histogram.
+	 */
+	const double zoneScale = kMeteringRegionShare * total / zoneTotal;
+	for (unsigned int i = 0; i < histogram.size(); i++)
+		histogram[i] = histogram[i] * (1.0 - kMeteringRegionShare) +
+			       zones[i] * zoneScale;
 }
 
 void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
@@ -87,6 +164,10 @@ void Agc::process(IPAContext &context,
 	if (stats->valid && !context.activeState.af.locked) {
 		/* \todo The histogram should come already adjusted. */
 		auto histogram = stats->yHistogram;
+
+		if (context.activeState.meteringRegion)
+			addMeteringRegion(histogram, stats,
+					  *context.activeState.meteringRegion);
 
 		const unsigned int blackLevelHistIdx =
 			context.activeState.blc.level * histogram.size() / 256;

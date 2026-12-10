@@ -71,6 +71,11 @@ private:
 	double warmthReference_ = 0.0;
 	double warmthKeep_ = 0.0;
 	double greyMinWeight_ = 0.02;
+	double greyBrightness_ = 1.0;
+	double greyCentre_ = 0.0;
+	double skinLr_ = 0.39;
+	double skinLb_ = -0.37;
+	double skinShare_ = 0.5;
 
 	/*
 	 * There actually is no Q register format for SoftISP, but allow the

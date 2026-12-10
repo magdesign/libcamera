@@ -82,6 +82,12 @@ struct IPAActiveState {
 		/* Exposure held while autofocus compares contrast */
 		bool locked;
 	} af;
+
+	/*
+	 * controls::draft::MeteringRegion: x, y, width, height as fractions
+	 * of the frame, when the application asked for one.
+	 */
+	std::optional<std::array<float, 4>> meteringRegion;
 };
 
 struct IPAFrameContext : public FrameContext {

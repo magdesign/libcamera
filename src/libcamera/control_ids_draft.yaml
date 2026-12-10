@@ -308,4 +308,20 @@ controls:
 
         The ToneBlackLevel control can only be returned in metadata.
 
+  - MeteringRegion:
+      type: float
+      direction: in
+      description: |
+        The part of the picture that exposure and white balance are set for,
+        typically a face the application has found: x, y, width and height
+        of a rectangle as fractions (0.0 to 1.0) of the frame as the sensor
+        delivers it, before any rotation for display.
+
+        The exposure is then chosen mostly for the region, at the cost of
+        bright or dark surroundings, and the white balance for the light
+        that falls on it. A region with a width or height of 0 returns to
+        metering the whole picture. The region stays in force until it is
+        replaced.
+      size: [4]
+
 ...

@@ -8,6 +8,7 @@
 #include "awb.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdint.h>
 
@@ -91,6 +92,25 @@ private:
  *   curve (the locus) to count as grey; 0 (default) disables the search
  * - greyMinWeight: share of the zone weight that must be grey, otherwise
  *   all zones are averaged and moved onto the locus, default 0.02
+ * - greyBrightness: a zone weighs its brightness to this power: 1 (default)
+ *   lets the bright parts of the picture decide, 0 counts every zone the
+ *   same, so the light on most of the picture decides
+ * - skinTone: colour of skin relative to a grey surface in the same light,
+ *   as log(R/G), log(B/G) of the raw sensor colours, default 0.39, -0.37
+ *   (light to medium skin through the inverse of a typical CCM). With a
+ *   metering region (controls::draft::MeteringRegion, a face) the light is
+ *   estimated partly from the region, taken for skin, and partly from the
+ *   grey search. Skin tones differ along nearly the same line as light
+ *   sources do, so the region alone could not tell dark skin from warm
+ *   light.
+ * - skinShare: share of the region in that estimate, default 0.5. A front
+ *   camera wants more: a face in lamp light in front of a window is the
+ *   subject, and the window fills most of the grey search.
+ * - greyCentre: weight of the zones falls off from the centre of the
+ *   picture as exp(-greyCentre * d²), d = 1 at the middle of an edge; 0
+ *   (default) is no preference. For a front camera: with the face in the
+ *   middle and a window or a lamp behind it, the light on the face decides,
+ *   not the brighter background
  * - warmthReference: colour temperature in K below which the light is only
  *   partly corrected, as cameras do to keep the mood of warm light; 0
  *   (default) corrects every light fully. Needs the grey search.
@@ -102,6 +122,14 @@ int Awb::init(IPAContext &context, const ValueNode &tuningData)
 {
 	greyDistance_ = tuningData["greyDistance"].get<double>(0.0);
 	greyMinWeight_ = tuningData["greyMinWeight"].get<double>(0.02);
+	greyBrightness_ = std::clamp(tuningData["greyBrightness"].get<double>(1.0), 0.0, 1.0);
+	greyCentre_ = std::max(tuningData["greyCentre"].get<double>(0.0), 0.0);
+	auto skin = tuningData["skinTone"].get<std::vector<double>>();
+	if (skin && skin->size() == 2) {
+		skinLr_ = (*skin)[0];
+		skinLb_ = (*skin)[1];
+	}
+	skinShare_ = std::clamp(tuningData["skinShare"].get<double>(0.5), 0.0, 1.0);
 	const double reference = tuningData["warmthReference"].get<double>(0.0);
 	warmthReference_ = reference > 0.0 ? 1e6 / reference : 0.0;
 	warmthKeep_ = std::clamp(tuningData["warmthKeep"].get<double>(0.0), 0.0, 1.0);
@@ -273,7 +301,14 @@ std::optional<RGB<double>> Awb::greySearch(const IPAContext &context,
 
 		double lr = std::log(means.r() / means.g());
 		double lb = std::log(means.b() / means.g());
-		const double weight = means.g();
+		double weight = std::pow(means.g(), greyBrightness_);
+		if (greyCentre_ > 0.0) {
+			const double dx = (i % SwIspStats::kAwbZonesX + 0.5) * 2.0 /
+					  SwIspStats::kAwbZonesX - 1.0;
+			const double dy = (i / SwIspStats::kAwbZonesX + 0.5) * 2.0 /
+					  SwIspStats::kAwbZonesY - 1.0;
+			weight *= std::exp(-greyCentre_ * (dx * dx + dy * dy));
+		}
 
 		all += weight;
 		allLr += weight * lr;
@@ -301,6 +336,54 @@ std::optional<RGB<double>> Awb::greySearch(const IPAContext &context,
 		lr = allLr / all;
 		lb = allLb / all;
 		locusDistance(lr, lb, true);
+	}
+
+	/* A face: part of the estimate comes from its skin. */
+	if (context.activeState.meteringRegion) {
+		static constexpr unsigned int kX = SwIspStats::kAwbZonesX;
+		static constexpr unsigned int kY = SwIspStats::kAwbZonesY;
+		const std::array<float, 4> &region = *context.activeState.meteringRegion;
+		/* The middle of the region: without hair, hat and background. */
+		const double rx = region[0] + 0.2 * region[2];
+		const double ry = region[1] + 0.2 * region[3];
+		const double rw = 0.6 * region[2];
+		const double rh = 0.6 * region[3];
+		const unsigned int x0 = std::clamp<int>(std::floor(rx * kX), 0, kX - 1);
+		const unsigned int y0 = std::clamp<int>(std::floor(ry * kY), 0, kY - 1);
+		const unsigned int x1 = std::clamp<int>(std::ceil((rx + rw) * kX), x0 + 1, kX);
+		const unsigned int y1 = std::clamp<int>(std::ceil((ry + rh) * kY), y0 + 1, kY);
+
+		double skin = 0.0, skinLr = 0.0, skinLb = 0.0;
+		for (unsigned int y = y0; y < y1; y++) {
+			for (unsigned int x = x0; x < x1; x++) {
+				const unsigned int i = y * kX + x;
+				const SwIspStats::AwbZone &zone = stats->awbZones[i];
+				if (zone.count < kMinZoneCount)
+					continue;
+
+				RGB<double> means{ { zone.r / static_cast<double>(zone.count) - black,
+						     zone.g / static_cast<double>(zone.count) - black,
+						     zone.b / static_cast<double>(zone.count) - black } };
+				if (means.g() < kMinZoneGreen || means.r() <= 0.0 || means.b() <= 0.0)
+					continue;
+
+				means *= zoneGains.size() == stats->awbZones.size()
+						 ? zoneGains[i]
+						 : context.activeState.lscGains;
+
+				skin += means.g();
+				skinLr += means.g() * std::log(means.r() / means.g());
+				skinLb += means.g() * std::log(means.b() / means.g());
+			}
+		}
+
+		if (skin > 0.0) {
+			double faceLr = skinLr / skin - skinLr_;
+			double faceLb = skinLb / skin - skinLb_;
+			locusDistance(faceLr, faceLb, true);
+			lr += (faceLr - lr) * skinShare_;
+			lb += (faceLb - lb) * skinShare_;
+		}
 	}
 
 	keepWarmth(lr, lb);

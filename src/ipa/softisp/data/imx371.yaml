@@ -18,6 +18,17 @@ algorithms:
       # light sources below, not on the mean of a scene full of wood or
       # bricks, and never leave the colours of real light sources.
       greyDistance: 0.15
+      # Front camera: the face is in the middle, and a window or a lamp
+      # behind it is brighter than the face. Let the light on the middle of
+      # the picture decide, every zone counting the same, not the brightest
+      # zones: by brightness a selfie in lamp light with a window in the
+      # background was balanced for daylight (4800 K) and the face orange.
+      greyBrightness: 0.0
+      greyCentre: 2.0
+      # With a face found (MeteringRegion), the light on the face decides
+      # three quarters of the balance: at a window with the room light on
+      # the face, half was not enough and the face stayed orange (4970 K).
+      skinShare: 0.75
       colourGains:
         - ct: 2300
           gains: [ 0.9059, 3.4060 ]
