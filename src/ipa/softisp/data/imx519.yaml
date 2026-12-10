@@ -239,6 +239,19 @@ algorithms:
           - { gain: 8, level: 0.044 }
           - { gain: 16, level: 0.058 }
         max: 0.15
+      whitePoint:
+        percentile: 0.005
+        min: 0.85
+      midtone:
+        target: 0.36
+        strength: 0.5
+        min: 0.8
+        max: 1.25
+      autoContrast:
+        min: 0.15
+        max: 0.45
+        flat: 0.5
+        wide: 0.9
   - Agc:
       # The software ISP runs AGC on every fourth frame: 1 - (1 - 0.2)^4
       speed: 0.6
