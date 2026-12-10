@@ -394,6 +394,19 @@ void PipelineHandler::stop(Camera *camera)
 		doQueueRequest(request);
 	}
 
+	/*
+	 * A pipeline handler that could not finish its requests, for example
+	 * after a sensor that failed to start, must not take the application
+	 * down with it: cancel what is left.
+	 */
+	if (!data->queuedRequests_.empty()) {
+		LOG(Pipeline, Warning)
+			<< data->queuedRequests_.size()
+			<< " requests still queued after the stop, cancelling them";
+		while (!data->queuedRequests_.empty())
+			cancelRequest(data->queuedRequests_.front());
+	}
+
 	/* Make sure no requests are pending. */
 	ASSERT(data->queuedRequests_.empty());
 	ASSERT(data->waitingRequests_.empty());
