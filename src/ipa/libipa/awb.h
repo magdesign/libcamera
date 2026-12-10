@@ -106,6 +106,7 @@ private:
 	std::map<controls::AwbModeEnum, AwbAlgorithmBase::ModeConfig> modes_;
 	const ModeConfig *currentMode_ = nullptr;
 	std::unique_ptr<AwbImplementation> impl_;
+	unsigned int results_ = 0;
 	bool bayes_ = false;
 };
 

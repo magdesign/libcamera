@@ -251,6 +251,8 @@ int AwbAlgorithmBase::configure(awb::ActiveState &state)
 	else
 		state.automatic.gains = RGB<double>{ 1.0 };
 
+	results_ = 0;
+
 	state.autoEnabled = true;
 	state.manual.colourTemperature = kDefaultColourTemperature;
 	state.automatic.colourTemperature = kDefaultColourTemperature;
@@ -379,8 +381,15 @@ void AwbAlgorithmBase::process(awb::ActiveState &state,
 	 */
 	awbResult.gains = awbResult.gains.clamp(gainMin_, gainMax_);
 
-	/* Smooth color gains adjustments. */
-	double speed = 0.2;
+	/*
+	 * Smooth color gains adjustments, but not at the start: the gains of
+	 * a new stream are a default, and at a fifth per result a picture
+	 * taken in its first seconds still has the colour of that default.
+	 */
+	static constexpr unsigned int kStartResults = 3;
+	double speed = results_ < kStartResults ? 1.0 : 0.2;
+	if (results_ < kStartResults)
+		results_++;
 	double ct = awbResult.colourTemperature;
 	ct = ct * speed + state.automatic.colourTemperature * (1 - speed);
 
