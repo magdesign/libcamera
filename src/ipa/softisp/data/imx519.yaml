@@ -281,4 +281,27 @@ algorithms:
       step: 70
       # infinity focus, measured on a distant scene
       defaultPosition: 191
+      # Phase detection pixels (560x832 stream in full resolution). Lens
+      # sweeps on the OnePlus 6, centre window: the sharpest picture at 246
+      # for a room 5 m deep, 296 for an object at 49 cm, where the disparity
+      # is -0.035 and -0.05 PD pixels (shiftOffset). Both sweeps follow one
+      # curve of the disparity, less the offset, against the lens steps from
+      # the sharpest position (shiftToSteps): flat near focus (about 500
+      # steps per PD pixel), steeper further out (about 250). The
+      # measurement varies by about 0.01 (confidence > 0.9): in focus within
+      # 0.03 PD pixels, about 15 lens steps.
+      phaseDetection:
+        shiftOffset: -0.04
+        shiftToSteps: [ -0.79, -175, -0.55, -125, -0.26, -75, -0.15, -50,
+                        -0.07, -25, 0.0, 0.0, 0.04, 25, 0.09, 50, 0.18, 75,
+                        0.26, 100, 0.48, 150, 0.74, 205, 1.04, 280,
+                        1.30, 355, 1.88, 505, 2.95, 730 ]
+        stepsPerPixel: 300
+        minConfidence: 0.5
+        lowConfidence: 0.2
+        focusedShift: 0.03
+        refocusShift: 0.3
+        refocusFrames: 3
+        settleFrames: 1
+        maxMoves: 6
 ...
