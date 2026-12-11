@@ -28,6 +28,7 @@
 #include "libcamera/internal/yaml_parser.h"
 
 #include "algorithms/adjust.h"
+#include "algorithms/af.h"
 #include "libipa/agc.h"
 #include "libipa/camera_sensor_helper.h"
 
@@ -72,6 +73,8 @@ public:
 	void computeParams(const uint32_t frame) override;
 	void processStats(const uint32_t frame, const uint32_t bufferId,
 			  const ControlList &sensorControls) override;
+	void processPhase(const uint32_t frame, const float shift,
+			  const float confidence) override;
 
 protected:
 	std::string logPrefix() const override;
@@ -302,6 +305,34 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	}
 
 	setSensorControls.emit(ctrls, lensCtrls);
+}
+
+/*
+ * Phase detection data of a dual pixel sensor, every frame: autofocus can
+ * move the lens without waiting for the statistics.
+ */
+void IPASoftIsp::processPhase(const uint32_t frame, const float shift,
+			      const float confidence)
+{
+	for (const auto &algo : algorithms()) {
+		auto *af = dynamic_cast<algorithms::Af *>(algo.get());
+		if (!af)
+			continue;
+
+		if (!af->processPhase(context_, frame, shift, confidence))
+			return;
+
+		const std::optional<int32_t> &lensPosition = context_.activeState.lens.position;
+		if (!lensPosition || lensPosition == lastLensPosition_ ||
+		    !context_.lensControls.idmap().count(V4L2_CID_FOCUS_ABSOLUTE))
+			return;
+
+		ControlList lensCtrls(context_.lensControls);
+		lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, *lensPosition);
+		lastLensPosition_ = lensPosition;
+		setLensControls.emit(lensCtrls);
+		return;
+	}
 }
 
 std::string IPASoftIsp::logPrefix() const

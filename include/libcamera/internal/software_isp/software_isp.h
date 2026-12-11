@@ -73,6 +73,7 @@ public:
 
 	void processStats(const uint32_t frame, const uint32_t bufferId,
 			  const ControlList &sensorControls);
+	void processPhase(const uint32_t frame, float shift, float confidence);
 
 	int start();
 	void stop();
@@ -88,6 +89,7 @@ public:
 	Signal<uint32_t, uint32_t> ispStatsReady;
 	Signal<uint32_t, const ControlList &> metadataReady;
 	Signal<const ControlList &, const ControlList &> setSensorControls;
+	Signal<const ControlList &> setLensControls;
 
 private:
 	void saveIspParams(uint32_t frame);

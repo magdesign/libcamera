@@ -50,6 +50,8 @@
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "pdaf.h"
+
 namespace libcamera {
 
 LOG_DEFINE_CATEGORY(SimplePipeline)
@@ -294,6 +296,7 @@ public:
 			 Transform transform = Transform::Identity);
 	void imageBufferReady(FrameBuffer *buffer);
 	void clearIncompleteRequests();
+	void frameStarted(uint32_t sequence);
 
 	unsigned int streamIndex(const Stream *stream) const
 	{
@@ -361,6 +364,10 @@ public:
 
 	std::unique_ptr<Converter> converter_;
 	std::unique_ptr<SoftwareIsp> swIsp_;
+	/* Phase detection data of a dual pixel sensor, when it sends them */
+	std::unique_ptr<SimplePdaf> pdaf_;
+	/* Sequence of the last frame start event */
+	std::optional<uint32_t> lastFrameStart_;
 	/* Sensor frame sequence of the frames given to the software ISP */
 	std::map<uint32_t, uint32_t> sensorSequence_;
 	/* Raw frames given to the software ISP and not yet returned */
@@ -384,6 +391,9 @@ private:
 	void metadataReady(uint32_t frame, const ControlList &metadata);
 	void setSensorControls(const ControlList &sensorControls,
 			       const ControlList &lensControls);
+	void setLensControls(const ControlList &lensControls);
+	void phaseMeasured(uint32_t frame, const pdaf::Disparity &disparity);
+	void createPdaf();
 };
 
 class SimpleCameraConfiguration : public CameraConfiguration
@@ -640,6 +650,7 @@ int SimpleCameraData::init()
 			swIsp_->ispStatsReady.connect(this, &SimpleCameraData::ispStatsReady);
 			swIsp_->metadataReady.connect(this, &SimpleCameraData::metadataReady);
 			swIsp_->setSensorControls.connect(this, &SimpleCameraData::setSensorControls);
+			swIsp_->setLensControls.connect(this, &SimpleCameraData::setLensControls);
 		}
 	}
 
@@ -692,7 +703,56 @@ int SimpleCameraData::init()
 		break;
 	}
 
+	if (swIsp_ && sensor_->focusLens())
+		createPdaf();
+
 	return 0;
+}
+
+/*
+ * Capture the phase detection data of a dual pixel sensor, when the sensor
+ * sends them as a second stream and the CSI-2 receiver has an output for it
+ * next to the one of the picture.
+ */
+void SimpleCameraData::createPdaf()
+{
+	const CameraSensorProperties *props =
+		CameraSensorProperties::get(sensor_->model());
+	if (!props || props->phaseDetection.size.isNull())
+		return;
+
+	for (const Entity &e : entities_) {
+		if (!e.source || e.entity == sensor_->entity())
+			continue;
+
+		pdaf_ = SimplePdaf::create(e.entity, e.source->index(),
+					   props->phaseDetection.modeSize,
+					   props->phaseDetection.size);
+		if (pdaf_) {
+			pdaf_->measured.connect(this, &SimpleCameraData::phaseMeasured);
+			return;
+		}
+	}
+}
+
+/*
+ * A receiver that sends a frame start event per stream (e.g. CAMSS with the
+ * phase detection stream on a second RDI) reports each frame several times:
+ * the delayed controls must advance once per frame.
+ */
+void SimpleCameraData::frameStarted(uint32_t sequence)
+{
+	if (lastFrameStart_ && sequence <= *lastFrameStart_)
+		return;
+
+	lastFrameStart_ = sequence;
+	delayedCtrls_->applyControls(sequence);
+}
+
+void SimpleCameraData::phaseMeasured(uint32_t frame, const pdaf::Disparity &disparity)
+{
+	if (swIsp_)
+		swIsp_->processPhase(frame, disparity.shift, disparity.confidence);
 }
 
 /*
@@ -1108,10 +1168,17 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls,
 	 * The lens moves independently of the sensor frame timing, apply the
 	 * focus position right away.
 	 */
+	setLensControls(lensControls);
+}
+
+void SimpleCameraData::setLensControls(const ControlList &lensControls)
+{
 	CameraLens *focusLens = sensor_->focusLens();
 	if (focusLens && lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE)) {
 		const ControlValue &focusValue = lensControls.get(V4L2_CID_FOCUS_ABSOLUTE);
 		focusLens->setFocusPosition(focusValue.get<int32_t>());
+		if (pdaf_)
+			pdaf_->lensMoved();
 	}
 }
 
@@ -1668,6 +1735,14 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 		return -EINVAL;
 	}
 
+	/* Phase detection data, in the sensor mode that sends them */
+	if (data->pdaf_) {
+		ret = data->pdaf_->configure(format.size, format.code);
+		if (ret)
+			LOG(SimplePipeline, Warning)
+				<< "Phase detection data not available: " << ret;
+	}
+
 	if (requested_bpl && captureFormat.planes[0].bpl != requested_bpl) {
 		LOG(SimplePipeline, Info)
 			<< "Input buffer stride ignored by the driver. "
@@ -1776,9 +1851,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 			stop(camera);
 			return ret;
 		}
+		data->lastFrameStart_.reset();
 		data->sensorSequence_.clear();
-		frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
-						      &DelayedControls::applyControls);
+		frameStartEmitter->frameStart.connect(data, &SimpleCameraData::frameStarted);
 	}
 
 	ret = video->streamOn();
@@ -1786,6 +1861,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 		stop(camera);
 		return ret;
 	}
+
+	if (data->pdaf_ && data->pdaf_->start() < 0)
+		LOG(SimplePipeline, Warning) << "Phase detection data not captured";
 
 	if (data->useConversion_) {
 		if (data->converter_)
@@ -1817,9 +1895,11 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 
 	if (frameStartEmitter) {
 		frameStartEmitter->setFrameStartEnabled(false);
-		frameStartEmitter->frameStart.disconnect(data->delayedCtrls_.get(),
-							 &DelayedControls::applyControls);
+		frameStartEmitter->frameStart.disconnect(data, &SimpleCameraData::frameStarted);
 	}
+
+	if (data->pdaf_)
+		data->pdaf_->stop();
 
 	if (data->useConversion_) {
 		if (data->converter_)

@@ -47,6 +47,25 @@ LOG_DEFINE_CATEGORY(CameraSensorProperties)
  *
  * This structure may be defined as empty if the actual sensor delays are not
  * available or have not been measured.
+ *
+ * \var CameraSensorProperties::phaseDetection
+ * \brief Phase detection data the sensor sends as a second stream
+ */
+
+/**
+ * \struct CameraSensorProperties::PhaseDetection
+ * \brief Phase detection data of a dual pixel sensor
+ *
+ * Dual pixel sensors such as the IMX363 send the values of their left and
+ * right half pixels as a second stream, next to the picture, on its own
+ * CSI-2 virtual channel. Null sizes when the sensor sends none.
+ *
+ * \var CameraSensorProperties::PhaseDetection::modeSize
+ * \brief Size of the sensor mode in which the stream is sent
+ *
+ * \var CameraSensorProperties::PhaseDetection::size
+ * \brief Size of the phase detection data: lines of values, left and right
+ * half pixels alternating, packed like the picture
  */
 
 /**
@@ -289,6 +308,14 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
 				.gainDelay = 2,
 				.vblankDelay = 2,
 				.hblankDelay = 2
+			},
+			/*
+			 * Dual pixel phase detection: 756 lines of 4032
+			 * values, left and right half pixels alternating
+			 */
+			.phaseDetection = {
+				.modeSize = { 4032, 3024 },
+				.size = { 4032, 756 },
 			},
 		} },
 		{ "imx371", {

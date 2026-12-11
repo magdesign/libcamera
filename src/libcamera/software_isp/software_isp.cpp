@@ -68,6 +68,9 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
  */
 
 /**
+ * \var SoftwareIsp::setLensControls
+ * \brief A signal emitted when the IPA moves the lens between statistics
+ *
  * \var SoftwareIsp::setSensorControls
  * \brief A signal emitted when the values to write to the sensor and lens
  * controls are ready
@@ -191,6 +194,10 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
 					    metadataReady.emit(frame, metadata);
 				    });
 	ipa_->setSensorControls.connect(this, &SoftwareIsp::setSensorCtrls);
+	ipa_->setLensControls.connect(this,
+				      [this](const ControlList &lensControls) {
+					      setLensControls.emit(lensControls);
+				      });
 
 	debayer_->moveToThread(&ispWorkerThread_);
 }
@@ -225,6 +232,18 @@ void SoftwareIsp::processStats(const uint32_t frame, const uint32_t bufferId,
 {
 	ASSERT(ipa_);
 	ipa_->processStats(frame, bufferId, sensorControls);
+}
+
+/**
+ * \brief Pass the phase detection measurement of a frame to the IPA
+ * \param[in] frame The frame number
+ * \param[in] shift Disparity between the left and right half pixel images
+ * \param[in] confidence Confidence of the disparity, 0 to 1
+ */
+void SoftwareIsp::processPhase(const uint32_t frame, float shift, float confidence)
+{
+	ASSERT(ipa_);
+	ipa_->processPhase(frame, shift, confidence);
 }
 
 /**

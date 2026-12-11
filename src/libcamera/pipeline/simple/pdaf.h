@@ -1,0 +1,113 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/*
+ * Phase detection data of dual pixel sensors in the simple pipeline handler
+ */
+
+#pragma once
+
+#include <memory>
+#include <span>
+#include <stdint.h>
+#include <vector>
+
+#include <libcamera/base/signal.h>
+
+#include <libcamera/framebuffer.h>
+#include <libcamera/geometry.h>
+
+namespace libcamera {
+
+class MediaEntity;
+class MediaLink;
+class V4L2Subdevice;
+class V4L2VideoDevice;
+
+namespace pdaf {
+
+/* Disparity between the left and right half pixel images of a window */
+struct Disparity {
+	/* Shift of the right image relative to the left one, in phase pixels */
+	float shift;
+	/* Peak of the normalised cross correlation, 0..1 */
+	float confidence;
+};
+
+/*
+ * Window of the phase detection image, as fractions of its width and
+ * height.
+ */
+struct Window {
+	float x, y, width, height;
+};
+
+/*
+ * Measure the disparity in one window of a phase detection buffer: lines
+ * of 10-bit values packed like RAW10 (CSI-2), left and right half pixels
+ * alternating along each line.
+ */
+Disparity measure(std::span<const uint8_t> data, unsigned int stride,
+		  const Size &size, const Window &window);
+
+} /* namespace pdaf */
+
+/*
+ * Capture of the phase detection stream of a sensor, through a second
+ * output of the CSI-2 receiver, next to the picture. Today: Qualcomm CAMSS,
+ * whose CSID gives source pad n the n-th stream of the sensor's frame
+ * descriptor, with the phase detection stream as the sensor's second.
+ */
+class SimplePdaf
+{
+public:
+	/*
+	 * Find the phase detection path next to the picture path that goes
+	 * from @a receiver source pad @a pictureSource, for a sensor whose
+	 * phase detection stream has @a size in the sensor mode @a modeSize.
+	 */
+	static std::unique_ptr<SimplePdaf>
+	create(MediaEntity *receiver, unsigned int pictureSource,
+	       const Size &modeSize, const Size &size);
+
+	~SimplePdaf();
+
+	/*
+	 * Set up the path for a sensor mode of @a sensorSize and media bus
+	 * @a code. The path stays off (active() false) in other modes.
+	 */
+	int configure(const Size &sensorSize, uint32_t code);
+	bool active() const { return active_; }
+
+	int start();
+	void stop();
+
+	/*
+	 * The lens was moved: frames that started before it settled show the
+	 * old focus and are not measured.
+	 */
+	void lensMoved();
+
+	/* Disparity of the window, with the sequence number of the frame */
+	Signal<uint32_t, const pdaf::Disparity &> measured;
+
+	pdaf::Window window_{ 1.0f / 3, 1.0f / 3, 1.0f / 3, 1.0f / 3 };
+
+private:
+	SimplePdaf() = default;
+
+	void bufferReady(FrameBuffer *buffer);
+
+	MediaLink *link_ = nullptr;
+	std::unique_ptr<V4L2Subdevice> receiver_;
+	unsigned int receiverPad_ = 0;
+	std::unique_ptr<V4L2Subdevice> output_;
+	std::unique_ptr<V4L2VideoDevice> video_;
+	Size modeSize_;
+	Size size_;
+	unsigned int stride_ = 0;
+	bool active_ = false;
+	/* CLOCK_MONOTONIC time, in ns, after which frames show the lens settled */
+	uint64_t settledAt_ = 0;
+	std::vector<std::unique_ptr<FrameBuffer>> buffers_;
+};
+
+} /* namespace libcamera */

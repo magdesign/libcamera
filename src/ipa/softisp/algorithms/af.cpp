@@ -119,6 +119,12 @@ constexpr unsigned int kMaxAborts = 2;
 /* Statistics to wait at most for a stable scene before refocusing anyway */
 constexpr unsigned int kMaxWait = 15;
 
+/*
+ * Phase detection frames in a row below the low confidence after which the
+ * contrast search focuses instead (dark or featureless scenes).
+ */
+constexpr unsigned int kPhaseUnusableFrames = 10;
+
 } /* namespace */
 
 Af::Af()
@@ -131,8 +137,10 @@ Af::Af()
 	  worseCount_(0),
 	  focusedScore_(0.0), focusedLuma_(0.0), lastScore_(0.0), exposure_(0.0),
 	  searchExposure_(0.0), lastExposure_(0.0), abortsLeft_(kMaxAborts),
-	  dropCount_(0), waitCount_(0), locked_(false), skip_(false)
+	  dropCount_(0), waitCount_(0), locked_(false), skip_(false),
+	  pdFrames_(0), pdUnusable_(0), pdSettle_(0), pdMoves_(0), pdOutside_(0)
 {
+	pd_ = { 300.0, 0.5, 0.2, 0.3, 1.0, 3, 2, 4 };
 }
 
 int Af::init(IPAContext &context, const ValueNode &tuningData)
@@ -156,6 +164,16 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 	defaultPos_ = tuningData["defaultPosition"].get<int32_t>(-1);
 	dropRatio_ = tuningData["dropRatio"].get<double>(0.75);
 	dropFrames_ = tuningData["dropFrames"].get<uint32_t>(3);
+
+	const ValueNode &pd = tuningData["phaseDetection"];
+	pd_.stepsPerPixel = pd["stepsPerPixel"].get<double>(pd_.stepsPerPixel);
+	pd_.minConfidence = pd["minConfidence"].get<double>(pd_.minConfidence);
+	pd_.lowConfidence = pd["lowConfidence"].get<double>(pd_.lowConfidence);
+	pd_.focusedShift = pd["focusedShift"].get<double>(pd_.focusedShift);
+	pd_.refocusShift = pd["refocusShift"].get<double>(pd_.refocusShift);
+	pd_.refocusFrames = pd["refocusFrames"].get<uint32_t>(pd_.refocusFrames);
+	pd_.settleFrames = pd["settleFrames"].get<uint32_t>(pd_.settleFrames);
+	pd_.maxMoves = pd["maxMoves"].get<uint32_t>(pd_.maxMoves);
 
 	/*
 	 * Advertise the controls already, applications check them before the
@@ -236,6 +254,13 @@ int Af::configure(IPAContext &context,
 	moveTo(context, defaultPos_);
 	abortsLeft_ = kMaxAborts;
 	wait(0.0);
+
+	/* phase detection data only come once the stream runs */
+	pdFrames_ = 0;
+	pdUnusable_ = 0;
+	pdSettle_ = 0;
+	pdMoves_ = 0;
+	pdOutside_ = 0;
 
 	LOG(IPASoftIspAf, Debug)
 		<< "Lens " << lensMin_ << "-" << lensMax_ << ", scan "
@@ -533,8 +558,13 @@ void Af::process(IPAContext &context,
 	if (searchExposure_ == 0.0)
 		searchExposure_ = exposure_;
 
+	/* Phase detection measures every frame: contrast only as fallback */
+	if (phaseUsable() || phase_ == Phase::PhaseMove)
+		return;
+
 	switch (phase_) {
 	case Phase::Idle:
+	case Phase::PhaseMove:
 		return;
 
 	case Phase::Focused:
@@ -564,6 +594,138 @@ void Af::process(IPAContext &context,
 		searchStep(context, contrast);
 		return;
 	}
+}
+
+/*
+ * Phase detection is usable while its measurements come and were confident
+ * enough lately; else the contrast search focuses.
+ */
+bool Af::phaseUsable() const
+{
+	return pdFrames_ > 0 && pdUnusable_ < kPhaseUnusableFrames;
+}
+
+void Af::startPhaseMove()
+{
+	locked_ = false;
+	phase_ = Phase::PhaseMove;
+	afState_ = controls::AfStateScanning;
+	pdMoves_ = 0;
+	pdSettle_ = 0;
+}
+
+/*
+ * One measurement while following phase detection: in focus, or move the
+ * lens by the disparity (its sign says the direction, its size the
+ * distance, near focus about stepsPerPixel lens steps per pixel).
+ */
+bool Af::phaseStep(IPAContext &context, float shift, float confidence)
+{
+	if (confidence >= pd_.minConfidence && std::abs(shift) <= pd_.focusedShift) {
+		phase_ = Phase::Focused;
+		afState_ = controls::AfStateFocused;
+		pdOutside_ = 0;
+		focusedScore_ = 0.0;
+		dropCount_ = 0;
+		LOG(IPASoftIspAf, Debug)
+			<< "Phase detection: in focus at " << position_
+			<< " after " << pdMoves_ << " moves";
+		return false;
+	}
+
+	if (pdMoves_ >= pd_.maxMoves) {
+		phase_ = Phase::Focused;
+		afState_ = confidence >= pd_.minConfidence ? controls::AfStateFocused
+							   : controls::AfStateFailed;
+		pdOutside_ = 0;
+		LOG(IPASoftIspAf, Debug)
+			<< "Phase detection: stopped at " << position_
+			<< ", disparity " << shift << " confidence " << confidence;
+		return false;
+	}
+
+	double move = -shift * pd_.stepsPerPixel;
+	/* less sure: only in its direction, at most a few contrast steps */
+	if (confidence < pd_.minConfidence)
+		move = std::clamp(move, -3.0 * step_, 3.0 * step_);
+
+	int32_t target = std::clamp<int32_t>(position_ + std::lround(move),
+					     scanMin_, scanMax_);
+	if (target == position_) {
+		phase_ = Phase::Focused;
+		afState_ = controls::AfStateFocused;
+		pdOutside_ = 0;
+		return false;
+	}
+
+	LOG(IPASoftIspAf, Debug)
+		<< "Phase detection: disparity " << shift << " confidence "
+		<< confidence << ", lens " << position_ << " -> " << target;
+
+	moveTo(context, target);
+	pdMoves_++;
+	pdSettle_ = pd_.settleFrames;
+
+	return true;
+}
+
+bool Af::processPhase(IPAContext &context, [[maybe_unused]] uint32_t frame,
+		      float shift, float confidence)
+{
+	if (!hasLens_)
+		return false;
+
+	pdFrames_++;
+	if (confidence < pd_.lowConfidence)
+		pdUnusable_ = std::min(pdUnusable_ + 1, kPhaseUnusableFrames);
+	else
+		pdUnusable_ = 0;
+
+	if (mode_ == controls::AfModeManual)
+		return false;
+
+	/* the lens is still moving */
+	if (pdSettle_) {
+		pdSettle_--;
+		return false;
+	}
+
+	switch (phase_) {
+	case Phase::Idle:
+		return false;
+
+	case Phase::Focused:
+		if (mode_ != controls::AfModeContinuous)
+			return false;
+		if (confidence >= pd_.minConfidence &&
+		    std::abs(shift) > pd_.refocusShift)
+			pdOutside_++;
+		else
+			pdOutside_ = 0;
+		if (pdOutside_ < pd_.refocusFrames)
+			return false;
+		startPhaseMove();
+		break;
+
+	case Phase::Wait:
+	case Phase::Search:
+		/* a refocus or a trigger: let phase detection do it */
+		if (confidence < pd_.lowConfidence)
+			return false;
+		startPhaseMove();
+		break;
+
+	case Phase::PhaseMove:
+		if (confidence < pd_.lowConfidence) {
+			/* lost: the contrast search takes over */
+			if (!phaseUsable())
+				wait(0.0);
+			return false;
+		}
+		break;
+	}
+
+	return phaseStep(context, shift, confidence);
 }
 
 REGISTER_IPA_ALGORITHM(Af, "Af")

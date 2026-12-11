@@ -36,13 +36,26 @@ public:
 		     const SwIspStats *stats,
 		     ControlList &metadata) override;
 
+	/*
+	 * Phase detection measurement of a dual pixel sensor for a frame;
+	 * returns true when it moved the lens.
+	 */
+	bool processPhase(IPAContext &context, uint32_t frame, float shift,
+			  float confidence);
+
 private:
 	enum class Phase {
 		Idle,
 		Search,
 		Focused,
 		Wait,
+		/* following the phase detection measurements */
+		PhaseMove,
 	};
+
+	bool phaseUsable() const;
+	void startPhaseMove();
+	bool phaseStep(IPAContext &context, float shift, float confidence);
 
 	void startSearch();
 	void searchStep(IPAContext &context, double contrast);
@@ -64,6 +77,25 @@ private:
 	int32_t step_;
 	double dropRatio_;
 	unsigned int dropFrames_;
+
+	/* Tuning: phase detection (dual pixel sensors) */
+	struct {
+		/* lens steps per pixel of disparity, near focus */
+		double stepsPerPixel;
+		/* disparities of this confidence and more are followed */
+		double minConfidence;
+		/* below minConfidence: step in its direction from here */
+		double lowConfidence;
+		/* in focus below this disparity, in pixels */
+		double focusedShift;
+		/* refocus beyond this disparity, after refocusFrames frames */
+		double refocusShift;
+		unsigned int refocusFrames;
+		/* frames skipped after a lens move: the lens settles */
+		unsigned int settleFrames;
+		/* lens moves at most per focus */
+		unsigned int maxMoves;
+	} pd_;
 
 	/* Lens */
 	bool hasLens_;
@@ -96,6 +128,13 @@ private:
 	unsigned int waitCount_;
 	bool locked_;
 	bool skip_;
+
+	/* Phase detection state */
+	unsigned int pdFrames_;
+	unsigned int pdUnusable_;
+	unsigned int pdSettle_;
+	unsigned int pdMoves_;
+	unsigned int pdOutside_;
 };
 
 } /* namespace ipa::softisp::algorithms */

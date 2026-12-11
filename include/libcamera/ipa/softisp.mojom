@@ -33,6 +33,7 @@ interface IPASoftIspInterface {
 	[async] processStats(uint32 frame,
 			     uint32 bufferId,
 			     libcamera.ControlList sensorControls);
+	[async] processPhase(uint32 frame, float shift, float confidence);
 };
 
 interface IPASoftIspEventInterface {
@@ -40,4 +41,5 @@ interface IPASoftIspEventInterface {
 			  libcamera.ControlList lensControls);
 	paramsComputed(uint32 frame);
 	metadataReady(uint32 frame, libcamera.ControlList metadata);
+	setLensControls(libcamera.ControlList lensControls);
 };

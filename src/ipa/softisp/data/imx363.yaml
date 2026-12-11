@@ -167,4 +167,18 @@ algorithms:
       step: 220
       # infinity focus, measured on a distant scene
       defaultPosition: 1650
+      # Dual pixel phase detection (Poco F1, lens sweep 2026-12-11, centre
+      # window): the disparity grows with the lens position and is zero
+      # where the picture is sharpest; 1 pixel is about 300-320 lens steps
+      # near focus, 200-250 far from it, confident (> 0.6) from 1000 to
+      # 3300.
+      phaseDetection:
+        stepsPerPixel: 280
+        minConfidence: 0.5
+        lowConfidence: 0.2
+        focusedShift: 0.3
+        refocusShift: 1.0
+        refocusFrames: 3
+        settleFrames: 1
+        maxMoves: 4
 ...
