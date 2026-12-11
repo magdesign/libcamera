@@ -117,6 +117,8 @@ private:
 	bool swapLines_;
 
 	unsigned int ySkipMask_;
+	/* Lines copied from the capture buffer for processBayerFrame2() */
+	std::vector<uint8_t> lineCopy_;
 
 	Rectangle window_;
 

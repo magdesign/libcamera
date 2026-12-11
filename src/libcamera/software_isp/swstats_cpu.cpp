@@ -11,6 +11,8 @@
 
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
+#include <cstring>
+
 #include <libcamera/base/log.h>
 #include <libcamera/base/utils.h>
 
@@ -625,6 +627,12 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 
 		/* Skip every 3th and 4th line, sample every other 2x2 block */
 		ySkipMask_ = 0x02;
+		/*
+		 * Big frames (12 MP: 1.5 million samples even so) take one line
+		 * pair in four: the statistics then stay within a frame time.
+		 */
+		if (inputCfg.size.width * inputCfg.size.height > 8000000)
+			ySkipMask_ = 0x06;
 		xShift_ = 0;
 		sumShift_ = 0;
 		processFrame_ = &SwStatsCpu::processBayerFrame2;
@@ -709,15 +717,24 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 	/* Adjust src for starting at window_.y */
 	src += window_.y * stride_;
 
+	/*
+	 * The capture buffer is not cached: reading it value by value costs a
+	 * bus access each, about 300 ms for 12 MP. Copy each line pair once,
+	 * with wide reads, and gather the statistics from the copy.
+	 */
+	lineCopy_.resize(2 * stride_);
+
 	for (unsigned int y = 0; y < window_.height; y += 2) {
 		if (y & ySkipMask_) {
 			src += stride_ * 2;
 			continue;
 		}
 
+		std::memcpy(lineCopy_.data(), src, 2 * stride_);
+
 		/* linePointers[0] is not used by any stats0_ functions */
-		linePointers[1] = src;
-		linePointers[2] = src + stride_;
+		linePointers[1] = lineCopy_.data();
+		linePointers[2] = lineCopy_.data() + stride_;
 		setAfRow(y);
 		(this->*stats0_)(linePointers, stats_[0]);
 		src += stride_ * 2;
@@ -729,9 +746,13 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
 	const uint8_t *src = in.planes()[0].data() + window_.y * stride_;
 	const uint8_t *rows[4];
 
+	/* As processBayerFrame2(): read the uncached buffer in wide copies */
+	lineCopy_.resize(4 * stride_);
+
 	for (unsigned int y = 0; y + 3 < window_.height; y += 8) {
+		std::memcpy(lineCopy_.data(), src, 4 * stride_);
 		for (unsigned int row = 0; row < 4; ++row)
-			rows[row] = src + row * stride_ + window_.x * 5 / 4;
+			rows[row] = lineCopy_.data() + row * stride_ + window_.x * 5 / 4;
 		setAfRow(y);
 		statsQuadRGGB10P(rows, stats_[0]);
 		src += stride_ * 8;
