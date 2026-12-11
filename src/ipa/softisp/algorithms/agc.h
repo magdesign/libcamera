@@ -7,6 +7,9 @@
 
 #pragma once
 
+#include <optional>
+#include <utility>
+
 #include <libipa/agc.h>
 
 #include "algorithm.h"
@@ -34,7 +37,14 @@ public:
 		     ControlList &metadata) override;
 
 private:
+	bool applied(const IPAFrameContext &frameContext);
+
 	AgcAlgorithm agc_;
+
+	/* Exposure and gain last requested from the sensor */
+	std::optional<std::pair<uint32_t, double>> requested_;
+	/* Statistics skipped in a row because they predate requested_ */
+	unsigned int waited_ = 0;
 };
 
 } /* namespace ipa::softisp::algorithms */

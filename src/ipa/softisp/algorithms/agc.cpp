@@ -61,6 +61,13 @@ private:
  */
 static constexpr double kMeteringRegionShare = 0.75;
 
+/*
+ * Statistics are processed long after their frame when the frames are big
+ * (about a second for 12 MP on SDM845): skip at most this many in a row
+ * that predate the last request.
+ */
+static constexpr unsigned int kMaxWait = 6;
+
 int Agc::init(IPAContext &context, const ValueNode &tuningData)
 {
 	context.ctrlMap[&controls::draft::MeteringRegion] =
@@ -75,6 +82,9 @@ int Agc::init(IPAContext &context, const ValueNode &tuningData)
 
 int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
 {
+	requested_.reset();
+	waited_ = 0;
+
 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
 		.sensorInfo = context.sensorInfo,
 		.sensorControls = context.sensorControls,
@@ -148,6 +158,39 @@ static void addMeteringRegion(SwIspStats::Histogram &histogram,
 			       zones[i] * zoneScale;
 }
 
+/*
+ * Does the frame show the exposure and gain last requested? The sensor
+ * rounds them a little (gain codes), and may clip them: after kMaxWait
+ * statistics the frame counts as showing them anyway.
+ */
+bool Agc::applied(const IPAFrameContext &frameContext)
+{
+	if (!requested_ || !frameContext.sensor.gain)
+		return true;
+
+	const auto &[exposure, gain] = *requested_;
+	const bool same =
+		std::abs(static_cast<double>(frameContext.sensor.exposure) - exposure) <=
+			std::max(1.0, 0.02 * exposure) &&
+		std::abs(frameContext.sensor.gain / gain - 1.0) <= 0.05;
+
+	if (same || ++waited_ > kMaxWait) {
+		if (!same)
+			LOG(IPASoftIspExposure, Debug)
+				<< "Requested " << exposure << " / " << gain
+				<< ", frame has " << frameContext.sensor.exposure
+				<< " / " << frameContext.sensor.gain << ": going on";
+		waited_ = 0;
+		return true;
+	}
+
+	LOG(IPASoftIspExposure, Debug)
+		<< "Statistics predate the request of " << exposure << " / "
+		<< gain << " (frame has " << frameContext.sensor.exposure << " / "
+		<< frameContext.sensor.gain << "), waiting";
+	return false;
+}
+
 void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
 {
@@ -160,8 +203,13 @@ void Agc::process(IPAContext &context,
 		  const SwIspStats *stats,
 		  ControlList &metadata)
 {
-	/* Autofocus compares contrast, which includes noise, at one gain. */
-	if (stats->valid && !context.activeState.af.locked) {
+	/*
+	 * Autofocus compares contrast, which includes noise, at one gain.
+	 * Statistics of frames that predate the last request only show what
+	 * is already corrected: following them would correct again, and the
+	 * exposure would swing between too dark and too bright.
+	 */
+	if (stats->valid && !context.activeState.af.locked && applied(frameContext)) {
 		/* \todo The histogram should come already adjusted. */
 		auto histogram = stats->yHistogram;
 
@@ -182,9 +230,21 @@ void Agc::process(IPAContext &context,
 			.exposure = frameContext.sensor.exposure,
 			.gain = frameContext.sensor.gain,
 		}}, metadata);
-	} else {
-		agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
 	}
+
+	/*
+	 * The IPA sends the exposure and gain of the frame context with every
+	 * frame. They were filled in by prepare(), before the frame went to
+	 * the ISP: frames prepared before the last statistics carry the
+	 * values from before them, and would send the sensor back to those,
+	 * the exposure would then alternate between old and new. Send the
+	 * latest automatic values instead, with the frame length to fit.
+	 */
+	agc_.prepare(context.activeState.agc, frameContext.agc);
+	agc_.process(context.configuration.agc, context.activeState.agc, frameContext.agc, {}, metadata);
+
+	if (stats->valid && !context.activeState.af.locked)
+		requested_ = { frameContext.agc.exposure, frameContext.agc.gain };
 
 	/*
 	 * The AGC metadata holds the exposure and gain computed for this
