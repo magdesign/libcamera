@@ -726,8 +726,7 @@ void SimpleCameraData::createPdaf()
 			continue;
 
 		pdaf_ = SimplePdaf::create(e.entity, e.source->index(),
-					   props->phaseDetection.modeSize,
-					   props->phaseDetection.size);
+					   props->phaseDetection);
 		if (pdaf_) {
 			pdaf_->measured.connect(this, &SimpleCameraData::phaseMeasured);
 			return;

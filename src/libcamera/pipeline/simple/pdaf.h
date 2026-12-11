@@ -15,6 +15,8 @@
 #include <libcamera/framebuffer.h>
 #include <libcamera/geometry.h>
 
+#include "libcamera/internal/camera_sensor_properties.h"
+
 namespace libcamera {
 
 class MediaEntity;
@@ -40,13 +42,15 @@ struct Window {
 	float x, y, width, height;
 };
 
+using Layout = CameraSensorProperties::PhaseDetection::Layout;
+
 /*
  * Measure the disparity in one window of a phase detection buffer: lines
- * of 10-bit values packed like RAW10 (CSI-2), left and right half pixels
- * alternating along each line.
+ * of 10-bit values packed like RAW10 (CSI-2), left and right values
+ * alternating along each line or line by line (@a layout).
  */
 Disparity measure(std::span<const uint8_t> data, unsigned int stride,
-		  const Size &size, const Window &window);
+		  const Size &size, Layout layout, const Window &window);
 
 } /* namespace pdaf */
 
@@ -66,7 +70,7 @@ public:
 	 */
 	static std::unique_ptr<SimplePdaf>
 	create(MediaEntity *receiver, unsigned int pictureSource,
-	       const Size &modeSize, const Size &size);
+	       const CameraSensorProperties::PhaseDetection &props);
 
 	~SimplePdaf();
 
@@ -103,6 +107,7 @@ private:
 	std::unique_ptr<V4L2VideoDevice> video_;
 	Size modeSize_;
 	Size size_;
+	pdaf::Layout layout_ = pdaf::Layout::Columns;
 	unsigned int stride_ = 0;
 	bool active_ = false;
 	/* CLOCK_MONOTONIC time, in ns, after which frames show the lens settled */

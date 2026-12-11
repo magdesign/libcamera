@@ -55,14 +55,14 @@ inline unsigned int raw10(const uint8_t *line, unsigned int x)
 }
 
 /*
- * Rows of the window: groups of kRowGroup lines averaged, smoothed along x
- * and high-passed (a feature of about 12 pixels), for the left (even) or
- * right (odd) half pixels, between half pixel pairs xa and xb. @a lines
- * holds the copied lines, whose first value is half pixel pair x = v0 / 2.
+ * Rows of the window, for the left (side 0) or right (side 1) image: groups
+ * of kRowGroup lines averaged, smoothed along x and high-passed (a feature
+ * of about 12 values), between xa and xb. @a value gives value x of line l
+ * of an image.
  */
-std::vector<float> prepare(const std::vector<uint8_t> &lines, unsigned int stride,
-			   unsigned int v0, unsigned int rows, unsigned int width,
-			   unsigned int xa, unsigned int xb, unsigned int parity)
+template<typename Value>
+std::vector<float> prepare(Value &&value, unsigned int side, unsigned int rows,
+			   unsigned int width, unsigned int xa, unsigned int xb)
 {
 	std::vector<float> avg(width);
 	std::vector<float> smooth(width);
@@ -70,11 +70,9 @@ std::vector<float> prepare(const std::vector<uint8_t> &lines, unsigned int strid
 
 	for (unsigned int r = 0; r < rows; r++) {
 		std::fill(avg.begin() + xa, avg.begin() + xb, 0.0f);
-		for (unsigned int k = 0; k < kRowGroup; k++) {
-			const uint8_t *line = lines.data() + (r * kRowGroup + k) * stride;
+		for (unsigned int k = 0; k < kRowGroup; k++)
 			for (unsigned int x = xa; x < xb; x++)
-				avg[x] += raw10(line, 2 * x + parity - v0);
-		}
+				avg[x] += value(side, r * kRowGroup + k, x);
 
 		for (unsigned int x = xa; x < xb; x++) {
 			unsigned int xl = x > xa ? x - 1 : xa;
@@ -96,21 +94,30 @@ std::vector<float> prepare(const std::vector<uint8_t> &lines, unsigned int strid
 } /* namespace */
 
 Disparity measure(std::span<const uint8_t> data, unsigned int stride,
-		  const Size &size, const Window &window)
+		  const Size &size, Layout layout, const Window &window)
 {
-	/* the left and right half pixels share each line */
-	const unsigned int width = size.width / 2;
+	/*
+	 * The left and right images: half the width of the data when their
+	 * values alternate along each line, half the height when lines of
+	 * them alternate.
+	 */
+	const bool rowPairs = layout == Layout::Rows;
+	const unsigned int width = rowPairs ? size.width : size.width / 2;
+	const unsigned int height = rowPairs ? size.height / 2 : size.height;
 	const unsigned int x0 = std::clamp<int>(window.x * width, kMaxShift,
 						width - kMaxShift - 1);
 	const unsigned int x1 = std::clamp<int>((window.x + window.width) * width,
 						x0 + 1, width - kMaxShift);
-	const unsigned int y0 = std::clamp<unsigned int>(window.y * size.height, 0,
-							 size.height - kRowGroup);
-	const unsigned int lines = std::clamp<unsigned int>(window.height * size.height,
-							    kRowGroup, size.height - y0);
+	const unsigned int y0 = std::clamp<unsigned int>(window.y * height, 0,
+							 height - kRowGroup);
+	const unsigned int lines = std::clamp<unsigned int>(window.height * height,
+							    kRowGroup, height - y0);
 	const unsigned int rows = lines / kRowGroup;
 
-	if (data.size() < static_cast<size_t>(y0 + rows * kRowGroup) * stride)
+	/* Lines of the data in the window */
+	const unsigned int dataLine0 = rowPairs ? 2 * y0 : y0;
+	const unsigned int dataLines = (rowPairs ? 2 : 1) * rows * kRowGroup;
+	if (data.size() < static_cast<size_t>(dataLine0 + dataLines) * stride)
 		return { 0.0f, 0.0f };
 
 	/*
@@ -119,16 +126,25 @@ Disparity measure(std::span<const uint8_t> data, unsigned int stride,
 	 */
 	const unsigned int xa = x0 - kMaxShift;
 	const unsigned int xb = x1 + kMaxShift;
-	const unsigned int v0 = 2 * xa / 4 * 4;
-	const unsigned int v1 = std::min((2 * xb + 3) / 4 * 4, size.width);
+	const unsigned int v0 = (rowPairs ? xa : 2 * xa) / 4 * 4;
+	const unsigned int v1 = std::min(((rowPairs ? xb : 2 * xb) + 3) / 4 * 4,
+					 size.width);
 	const unsigned int b0 = v0 / 4 * 5;
 	const unsigned int bytes = (v1 - v0) / 4 * 5;
-	std::vector<uint8_t> copy(rows * kRowGroup * bytes);
-	for (unsigned int l = 0; l < rows * kRowGroup; l++)
-		std::memcpy(&copy[l * bytes], data.data() + (y0 + l) * stride + b0, bytes);
+	std::vector<uint8_t> copy(dataLines * bytes);
+	for (unsigned int l = 0; l < dataLines; l++)
+		std::memcpy(&copy[l * bytes],
+			    data.data() + (dataLine0 + l) * stride + b0, bytes);
 
-	std::vector<float> left = prepare(copy, bytes, v0, rows, width, xa, xb, 0);
-	std::vector<float> right = prepare(copy, bytes, v0, rows, width, xa, xb, 1);
+	/* Value x of line l of the left (side 0) or right (side 1) image */
+	auto value = [&](unsigned int side, unsigned int l, unsigned int x) {
+		if (rowPairs)
+			return raw10(&copy[(2 * l + side) * bytes], x - v0);
+		return raw10(&copy[l * bytes], 2 * x + side - v0);
+	};
+
+	std::vector<float> left = prepare(value, 0, rows, width, xa, xb);
+	std::vector<float> right = prepare(value, 1, rows, width, xa, xb);
 
 	const unsigned int n = x1 - x0;
 
@@ -184,8 +200,11 @@ Disparity measure(std::span<const uint8_t> data, unsigned int stride,
 
 std::unique_ptr<SimplePdaf>
 SimplePdaf::create(MediaEntity *receiver, unsigned int pictureSource,
-		   const Size &modeSize, const Size &size)
+		   const CameraSensorProperties::PhaseDetection &props)
 {
+	const Size &modeSize = props.modeSize;
+	const Size &size = props.size;
+
 	if (modeSize.isNull() || size.isNull())
 		return nullptr;
 
@@ -217,6 +236,7 @@ SimplePdaf::create(MediaEntity *receiver, unsigned int pictureSource,
 	pdaf->receiverPad_ = pad->index();
 	pdaf->modeSize_ = modeSize;
 	pdaf->size_ = size;
+	pdaf->layout_ = props.layout;
 
 	pdaf->receiver_ = std::make_unique<V4L2Subdevice>(receiver);
 	pdaf->output_ = std::make_unique<V4L2Subdevice>(output);
@@ -360,7 +380,7 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 		if (mapped.isValid()) {
 			std::span<const uint8_t> data(mapped.planes()[0].data(),
 						 mapped.planes()[0].size());
-			pdaf::Disparity d = pdaf::measure(data, stride_, size_, window_);
+			pdaf::Disparity d = pdaf::measure(data, stride_, size_, layout_, window_);
 
 			LOG(SimplePipeline, Debug)
 				<< "Phase detection frame " << metadata.sequence

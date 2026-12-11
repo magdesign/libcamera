@@ -31,8 +31,14 @@ struct CameraSensorProperties {
 	 * the mode of modeSize: size of the data, null when it sends none.
 	 */
 	struct PhaseDetection {
+		enum class Layout {
+			Columns,
+			Rows,
+		};
+
 		Size modeSize;
 		Size size;
+		Layout layout = Layout::Columns;
 	};
 
 	Size unitCellSize;

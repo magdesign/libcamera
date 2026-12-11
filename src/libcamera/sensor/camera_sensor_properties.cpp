@@ -54,18 +54,33 @@ LOG_DEFINE_CATEGORY(CameraSensorProperties)
 
 /**
  * \struct CameraSensorProperties::PhaseDetection
- * \brief Phase detection data of a dual pixel sensor
+ * \brief Phase detection data a sensor sends next to the picture
  *
  * Dual pixel sensors such as the IMX363 send the values of their left and
  * right half pixels as a second stream, next to the picture, on its own
- * CSI-2 virtual channel. Null sizes when the sensor sends none.
+ * CSI-2 virtual channel or data type. Sensors with phase detection pixels
+ * such as the IMX519 send the values of their left and right pixels the
+ * same way. Null sizes when the sensor sends none.
  *
  * \var CameraSensorProperties::PhaseDetection::modeSize
  * \brief Size of the sensor mode in which the stream is sent
  *
  * \var CameraSensorProperties::PhaseDetection::size
- * \brief Size of the phase detection data: lines of values, left and right
- * half pixels alternating, packed like the picture
+ * \brief Size of the phase detection data, packed like the picture
+ *
+ * \var CameraSensorProperties::PhaseDetection::layout
+ * \brief Where the left and right values are in the data
+ */
+
+/**
+ * \enum CameraSensorProperties::PhaseDetection::Layout
+ * \brief Arrangement of the left and right values
+ *
+ * \var CameraSensorProperties::PhaseDetection::Layout::Columns
+ * \brief Left and right values alternate along each line
+ *
+ * \var CameraSensorProperties::PhaseDetection::Layout::Rows
+ * \brief Lines of left and lines of right values alternate
  */
 
 /**
@@ -395,6 +410,16 @@ const CameraSensorProperties *CameraSensorProperties::get(const std::string &sen
 				.gainDelay = 2,
 				.vblankDelay = 2,
 				.hblankDelay = 3
+			},
+			/*
+			 * Phase detection pixels: two values of each 16x16
+			 * block wide, four lines tall, lines of left and right
+			 * values alternating
+			 */
+			.phaseDetection = {
+				.modeSize = { 4656, 3496 },
+				.size = { 560, 832 },
+				.layout = CameraSensorProperties::PhaseDetection::Layout::Rows,
 			},
 		} },
 		{ "imx662", {
