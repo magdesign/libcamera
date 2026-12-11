@@ -66,6 +66,16 @@ namespace ipa::softisp::algorithms {
  * - dropRatio, dropFrames: in continuous mode, refocus when the contrast
  *   falls below dropRatio times the focused contrast (or rises above it
  *   divided by dropRatio) for dropFrames statistics
+ * - phaseDetection: for sensors that send phase detection data, the lens
+ *   steps per pixel of disparity (stepsPerPixel), the confidences followed
+ *   (minConfidence) and given up (lowConfidence), the disparity in focus
+ *   (focusedShift, around shiftOffset, the disparity at the sharpest lens
+ *   position) and to refocus (refocusShift for refocusFrames measurements),
+ *   optionally shiftToSteps, a curve from the disparity (less shiftOffset)
+ *   to the lens steps from focus, for lenses where they are not
+ *   proportional,
+ *   the measurements skipped after a move (settleFrames) and the lens
+ *   moves per focus (maxMoves)
  */
 
 LOG_DEFINE_CATEGORY(IPASoftIspAf)
@@ -140,7 +150,7 @@ Af::Af()
 	  dropCount_(0), waitCount_(0), locked_(false), skip_(false),
 	  pdFrames_(0), pdUnusable_(0), pdSettle_(0), pdMoves_(0), pdOutside_(0)
 {
-	pd_ = { 300.0, 0.5, 0.2, 0.3, 1.0, 3, 2, 4 };
+	pd_ = { 300.0, 0.5, 0.2, 0.3, 1.0, 3, 2, 4, 0.0 };
 }
 
 int Af::init(IPAContext &context, const ValueNode &tuningData)
@@ -174,6 +184,15 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 	pd_.refocusFrames = pd["refocusFrames"].get<uint32_t>(pd_.refocusFrames);
 	pd_.settleFrames = pd["settleFrames"].get<uint32_t>(pd_.settleFrames);
 	pd_.maxMoves = pd["maxMoves"].get<uint32_t>(pd_.maxMoves);
+	pd_.shiftOffset = pd["shiftOffset"].get<double>(pd_.shiftOffset);
+	if (pd.contains("shiftToSteps")) {
+		auto curve = pd["shiftToSteps"].get<Pwl>();
+		if (!curve || curve->size() < 2) {
+			LOG(IPASoftIspAf, Error) << "Invalid 'phaseDetection.shiftToSteps'";
+			return -EINVAL;
+		}
+		shiftToSteps_ = std::move(*curve);
+	}
 
 	/*
 	 * Advertise the controls already, applications check them before the
@@ -644,7 +663,9 @@ bool Af::phaseStep(IPAContext &context, float shift, float confidence)
 		return false;
 	}
 
-	double move = -shift * pd_.stepsPerPixel;
+	/* the lens steps of the disparity: measured curve or proportional */
+	double move = shiftToSteps_.empty() ? -shift * pd_.stepsPerPixel
+					    : -shiftToSteps_.eval(shift);
 	/* less sure: only in its direction, at most a few contrast steps */
 	if (confidence < pd_.minConfidence)
 		move = std::clamp(move, -3.0 * step_, 3.0 * step_);
@@ -683,6 +704,9 @@ bool Af::processPhase(IPAContext &context, [[maybe_unused]] uint32_t frame,
 
 	if (mode_ == controls::AfModeManual)
 		return false;
+
+	/* the sensor's disparity at the sharpest position */
+	shift -= pd_.shiftOffset;
 
 	/* the lens is still moving */
 	if (pdSettle_) {

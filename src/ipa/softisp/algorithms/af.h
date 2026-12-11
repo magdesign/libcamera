@@ -78,7 +78,7 @@ private:
 	double dropRatio_;
 	unsigned int dropFrames_;
 
-	/* Tuning: phase detection (dual pixel sensors) */
+	/* Tuning: phase detection (dual pixel and phase detection pixels) */
 	struct {
 		/* lens steps per pixel of disparity, near focus */
 		double stepsPerPixel;
@@ -95,7 +95,11 @@ private:
 		unsigned int settleFrames;
 		/* lens moves at most per focus */
 		unsigned int maxMoves;
+		/* disparity at the sharpest lens position */
+		double shiftOffset;
 	} pd_;
+	/* Tuning: lens steps to focus for a disparity, instead of stepsPerPixel */
+	Pwl shiftToSteps_;
 
 	/* Lens */
 	bool hasLens_;
