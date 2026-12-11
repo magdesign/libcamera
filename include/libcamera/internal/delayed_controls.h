@@ -55,7 +55,13 @@ private:
 	};
 
 	/* \todo Make the listSize configurable at instance creation time. */
-	static constexpr int listSize = 16;
+	/*
+	 * Statistics can be processed long after their frame, e.g. a second
+	 * (30 frames) for 12 MP frames in the software ISP: reading the
+	 * controls of a frame that left the history returns the values of a
+	 * later frame, which made the exposure control oscillate.
+	 */
+	static constexpr int listSize = 128;
 	class ControlRingBuffer : public std::array<Info, listSize>
 	{
 	public:

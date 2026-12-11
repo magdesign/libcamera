@@ -190,13 +190,13 @@ bool DelayedControls::push(const ControlList &controls)
  * \param[in] sequence The sequence number to get controls for
  *
  * Read back what controls where in effect at a specific sequence number. The
- * history is a ring buffer of 16 entries where new and old values coexist. It's
+ * history is a ring buffer of 128 entries where new and old values coexist. It's
  * the callers responsibility to not read too old sequence numbers that have been
  * pushed out of the history.
  *
  * Historic values are evicted by pushing new values onto the queue using
  * push(). The max history from the current sequence number that yields valid
- * values are thus 16 minus number of controls pushed.
+ * values are thus 128 minus number of controls pushed.
  *
  * \return The controls at \a sequence number
  */
