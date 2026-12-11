@@ -368,6 +368,8 @@ public:
 	std::unique_ptr<SimplePdaf> pdaf_;
 	/* Sequence of the last frame start event */
 	std::optional<uint32_t> lastFrameStart_;
+	/* Focus lens position last set in this stream */
+	std::optional<int32_t> lastLensPosition_;
 	/* Sensor frame sequence of the frames given to the software ISP */
 	std::map<uint32_t, uint32_t> sensorSequence_;
 	/* Raw frames given to the software ISP and not yet returned */
@@ -1175,9 +1177,22 @@ void SimpleCameraData::setLensControls(const ControlList &lensControls)
 	CameraLens *focusLens = sensor_->focusLens();
 	if (focusLens && lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE)) {
 		const ControlValue &focusValue = lensControls.get(V4L2_CID_FOCUS_ABSOLUTE);
-		focusLens->setFocusPosition(focusValue.get<int32_t>());
-		if (pdaf_)
-			pdaf_->lensMoved();
+		const int32_t position = focusValue.get<int32_t>();
+		focusLens->setFocusPosition(position);
+		if (pdaf_) {
+			/* The first move of a stream starts from anywhere */
+			float distance = 1.0f;
+			const auto info = focusLens->controls().find(V4L2_CID_FOCUS_ABSOLUTE);
+			if (lastLensPosition_ && info != focusLens->controls().end()) {
+				const int32_t range = info->second.max().get<int32_t>() -
+						      info->second.min().get<int32_t>();
+				if (range > 0)
+					distance = std::abs(position - *lastLensPosition_) /
+						   static_cast<float>(range);
+			}
+			pdaf_->lensMoved(distance);
+		}
+		lastLensPosition_ = position;
 	}
 }
 
@@ -1851,6 +1866,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 			return ret;
 		}
 		data->lastFrameStart_.reset();
+		data->lastLensPosition_.reset();
 		data->sensorSequence_.clear();
 		frameStartEmitter->frameStart.connect(data, &SimpleCameraData::frameStarted);
 	}

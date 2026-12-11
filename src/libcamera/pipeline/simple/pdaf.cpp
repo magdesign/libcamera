@@ -39,8 +39,13 @@ constexpr unsigned int kRowGroup = 4;
 /* Largest shift searched, in phase pixels */
 constexpr int kMaxShift = 24;
 
-/* Time the voice coil lens needs to settle after a move */
+/*
+ * Time the voice coil lens needs to settle after a move: a small step, plus
+ * up to kLensTravelNs for a move across its whole range (the LC898217XC of
+ * the OnePlus 6 still rings 30 ms after a jump of 900 of 1023 steps)
+ */
 constexpr uint64_t kLensSettleNs = 30'000'000;
+constexpr uint64_t kLensTravelNs = 150'000'000;
 
 /* Frames older than this when they arrive are not measured */
 constexpr uint64_t kMaxAgeNs = 100'000'000;
@@ -346,11 +351,12 @@ void SimplePdaf::stop()
 	buffers_.clear();
 }
 
-void SimplePdaf::lensMoved()
+void SimplePdaf::lensMoved(float distance)
 {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
-	settledAt_ = now.tv_sec * 1000000000ULL + now.tv_nsec + pdaf::kLensSettleNs;
+	settledAt_ = now.tv_sec * 1000000000ULL + now.tv_nsec + pdaf::kLensSettleNs +
+		     static_cast<uint64_t>(std::clamp(distance, 0.0f, 1.0f) * pdaf::kLensTravelNs);
 }
 
 void SimplePdaf::bufferReady(FrameBuffer *buffer)

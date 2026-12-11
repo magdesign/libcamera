@@ -85,10 +85,11 @@ public:
 	void stop();
 
 	/*
-	 * The lens was moved: frames that started before it settled show the
-	 * old focus and are not measured.
+	 * The lens was moved by @a distance, as a fraction of its range (1
+	 * when unknown): frames that started before it settled show the old
+	 * focus and are not measured.
 	 */
-	void lensMoved();
+	void lensMoved(float distance);
 
 	/* Disparity of the window, with the sequence number of the frame */
 	Signal<uint32_t, const pdaf::Disparity &> measured;
