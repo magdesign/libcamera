@@ -1608,6 +1608,9 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	if (data->swIsp_)
 		requested_bpl = data->swIsp_->preferredInputStride(videoFormat.toPixelFormat(), pipeConfig->captureSize);
 	captureFormat.planes[0].bpl = requested_bpl;
+	/* The stride only reaches the driver for the planes counted */
+	if (requested_bpl)
+		captureFormat.planesCount = 1;
 
 	ret = video->setFormat(&captureFormat);
 	if (ret)
