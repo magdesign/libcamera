@@ -361,6 +361,13 @@ public:
 
 	std::unique_ptr<Converter> converter_;
 	std::unique_ptr<SoftwareIsp> swIsp_;
+	/* Sensor frame sequence of the frames given to the software ISP */
+	std::map<uint32_t, uint32_t> sensorSequence_;
+	/* Raw frames given to the software ISP and not yet returned */
+	unsigned int ispInFlight_ = 0;
+	/* Raw frames the software ISP may hold at once (see imageBufferReady) */
+	static constexpr unsigned int kMaxIspInFlight = 1;
+	static constexpr unsigned int kSensorSequenceHistory = 32;
 	SimpleFrames frameInfo_;
 
 	Rectangle scalerCrop_;
@@ -962,16 +969,39 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 			return;
 		}
 
+		/*
+		 * The software ISP takes longer than a frame for big frames
+		 * (about 200 ms at 12 MP): frames queued while it works would
+		 * wait their turn, and the picture would lag up to a second
+		 * behind. Skip a frame while one is processed: the next one
+		 * is the newer picture.
+		 */
+		if (swIsp_ && !rawStream_ && ispInFlight_ >= kMaxIspInFlight) {
+			video_->queueBuffer(buffer);
+			return;
+		}
+
 		if (converter_)
 			converter_->queueBuffers(buffer, conversionQueue_.front().outputs);
-		else
+		else {
 			/*
 			 * request->sequence() cannot be retrieved from `buffer' inside
 			 * queueBuffers because unique_ptr's make buffer->request() invalid
 			 * already here.
+			 *
+			 * The ISP numbers frames by request, the delayed controls
+			 * by the sensor's frame sequence: they part as soon as
+			 * frames are dropped, remember which sensor frame each is.
 			 */
+			sensorSequence_[request->sequence()] = buffer->metadata().sequence;
+			while (sensorSequence_.size() > kSensorSequenceHistory)
+				sensorSequence_.erase(sensorSequence_.begin());
+
 			swIsp_->queueBuffers(request->sequence(), buffer,
 					     conversionQueue_.front().outputs);
+			if (!rawStream_)
+				ispInFlight_++;
+		}
 
 		conversionQueue_.pop();
 		return;
@@ -1019,6 +1049,8 @@ void SimpleCameraData::conversionInputDone(FrameBuffer *buffer)
 			tryCompleteRequest(request);
 	} else {
 		/* Queue the input buffer back for capture. */
+		if (swIsp_ && ispInFlight_)
+			ispInFlight_--;
 		video_->queueBuffer(buffer);
 	}
 }
@@ -1035,8 +1067,13 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
 
 void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
 {
-	swIsp_->processStats(frame, bufferId,
-			     delayedCtrls_->get(frame));
+	/* The sensor controls of the frame the statistics come from */
+	uint32_t sequence = frame;
+	auto it = sensorSequence_.find(frame);
+	if (it != sensorSequence_.end())
+		sequence = it->second;
+
+	swIsp_->processStats(frame, bufferId, delayedCtrls_->get(sequence));
 }
 
 void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
@@ -1732,12 +1769,14 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 	video->bufferReady.connect(data, &SimpleCameraData::imageBufferReady);
 
 	data->delayedCtrls_->reset();
+	data->ispInFlight_ = 0;
 	if (frameStartEmitter) {
 		ret = frameStartEmitter->setFrameStartEnabled(true);
 		if (ret) {
 			stop(camera);
 			return ret;
 		}
+		data->sensorSequence_.clear();
 		frameStartEmitter->frameStart.connect(data->delayedCtrls_.get(),
 						      &DelayedControls::applyControls);
 	}
