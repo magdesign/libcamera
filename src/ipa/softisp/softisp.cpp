@@ -314,6 +314,22 @@ void IPASoftIsp::processStats(const uint32_t frame,
 void IPASoftIsp::processPhase(const uint32_t frame, const float shift,
 			      const float confidence)
 {
+	/*
+	 * The lens position goes out with the first statistics, which can
+	 * come after the first phase detection data: until then the lens is
+	 * still where the last stream left it, not where the algorithm thinks
+	 * it is. Send it now and skip this measurement.
+	 */
+	const std::optional<int32_t> &position = context_.activeState.lens.position;
+	if (!lastLensPosition_ && position &&
+	    context_.lensControls.idmap().count(V4L2_CID_FOCUS_ABSOLUTE)) {
+		ControlList lensCtrls(context_.lensControls);
+		lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, *position);
+		lastLensPosition_ = position;
+		setLensControls.emit(lensCtrls);
+		return;
+	}
+
 	for (const auto &algo : algorithms()) {
 		auto *af = dynamic_cast<algorithms::Af *>(algo.get());
 		if (!af)
