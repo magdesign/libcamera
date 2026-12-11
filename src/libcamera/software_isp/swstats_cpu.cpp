@@ -480,42 +480,54 @@ void SwStatsCpu::startFrame(uint32_t frame)
  *
  * This may only be called after a successful setWindow() call.
  */
-void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
+void SwStatsCpu::finishFrame(uint32_t frame, [[maybe_unused]] uint32_t bufferId)
 {
 	bool valid = frame % kStatPerNumFrames == 0;
 
+	/*
+	 * The IPA may still read the statistics of earlier frames: write each
+	 * frame's to a buffer of its own, and tell the IPA which one.
+	 */
+	unsigned int index = SwIspStatsBuffers::kInvalid;
 	if (valid) {
-		sharedStats_->sum_ = RGB<uint64_t>({ 0, 0, 0 });
-		sharedStats_->numPixels_ = 0;
-		sharedStats_->yHistogram.fill(0);
-		sharedStats_->awbZones.fill({});
-		sharedStats_->sharpness = 0;
-		sharedStats_->sharpnessLuma = 0;
+		index = nextBuffer_;
+		nextBuffer_ = (nextBuffer_ + 1) % SwIspStatsBuffers::kNumValid;
+	}
+
+	SwIspStats &shared = sharedStats_->buffers[index];
+
+	if (valid) {
+		shared.sum_ = RGB<uint64_t>({ 0, 0, 0 });
+		shared.numPixels_ = 0;
+		shared.yHistogram.fill(0);
+		shared.awbZones.fill({});
+		shared.sharpness = 0;
+		shared.sharpnessLuma = 0;
 		for (const auto &s : stats_) {
-			sharedStats_->sum_ += s.sum_;
-			sharedStats_->numPixels_ += s.numPixels_;
-			sharedStats_->sharpness += s.sharpness;
-			sharedStats_->sharpnessLuma += s.sharpnessLuma;
+			shared.sum_ += s.sum_;
+			shared.numPixels_ += s.numPixels_;
+			shared.sharpness += s.sharpness;
+			shared.sharpnessLuma += s.sharpnessLuma;
 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
-				sharedStats_->yHistogram[j] += s.yHistogram[j];
+				shared.yHistogram[j] += s.yHistogram[j];
 			for (unsigned int j = 0; j < s.awbZones.size(); j++) {
-				sharedStats_->awbZones[j].r += s.awbZones[j].r;
-				sharedStats_->awbZones[j].g += s.awbZones[j].g;
-				sharedStats_->awbZones[j].b += s.awbZones[j].b;
-				sharedStats_->awbZones[j].count += s.awbZones[j].count;
+				shared.awbZones[j].r += s.awbZones[j].r;
+				shared.awbZones[j].g += s.awbZones[j].g;
+				shared.awbZones[j].b += s.awbZones[j].b;
+				shared.awbZones[j].count += s.awbZones[j].count;
 			}
 		}
 
-		sharedStats_->sum_ >>= sumShift_;
-		for (auto &zone : sharedStats_->awbZones) {
+		shared.sum_ >>= sumShift_;
+		for (auto &zone : shared.awbZones) {
 			zone.r >>= sumShift_;
 			zone.g >>= sumShift_;
 			zone.b >>= sumShift_;
 		}
 	}
 
-	sharedStats_->valid = valid;
-	statsReady.emit(frame, bufferId);
+	shared.valid = valid;
+	statsReady.emit(frame, index);
 }
 
 /**

@@ -99,4 +99,21 @@ struct SwIspStats {
 	uint64_t sharpnessLuma;
 };
 
+/**
+ * \brief Statistics buffers shared between the software ISP and the IPA
+ *
+ * The IPA reads the statistics of a frame asynchronously, while the ISP
+ * already gathers those of the next frames: each frame with statistics gets
+ * its own buffer, in turn, and the frames without statistics a buffer that
+ * stays invalid. The bufferId of SwStatsCpu::statsReady indexes this array.
+ */
+struct SwIspStatsBuffers {
+	/** \brief Buffers in turn for frames with statistics */
+	static constexpr unsigned int kNumValid = 4;
+	/** \brief Index of the buffer of frames without statistics */
+	static constexpr unsigned int kInvalid = kNumValid;
+
+	std::array<SwIspStats, kNumValid + 1> buffers;
+};
+
 } /* namespace libcamera */

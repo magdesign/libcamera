@@ -5,6 +5,7 @@
  * Software ISP Image Processing Algorithm module
  */
 
+#include <algorithm>
 #include <chrono>
 #include <stdint.h>
 #include <sys/mman.h>
@@ -79,7 +80,7 @@ private:
 	void updateExposure(double exposureMSV);
 
 	DebayerParams *params_;
-	SwIspStats *stats_;
+	SwIspStatsBuffers *stats_;
 
 	/* Local parameter storage */
 	struct IPAContext context_;
@@ -91,7 +92,7 @@ private:
 IPASoftIsp::~IPASoftIsp()
 {
 	if (stats_)
-		munmap(stats_, sizeof(SwIspStats));
+		munmap(stats_, sizeof(SwIspStatsBuffers));
 	if (params_)
 		munmap(params_, sizeof(DebayerParams));
 }
@@ -178,14 +179,14 @@ int IPASoftIsp::init(const IPASettings &settings,
 	}
 
 	{
-		void *mem = mmap(nullptr, sizeof(SwIspStats), PROT_READ,
+		void *mem = mmap(nullptr, sizeof(SwIspStatsBuffers), PROT_READ,
 				 MAP_SHARED, fdStats.get(), 0);
 		if (mem == MAP_FAILED) {
 			LOG(IPASoftIsp, Error) << "Unable to map Statistics";
 			return -errno;
 		}
 
-		stats_ = static_cast<SwIspStats *>(mem);
+		stats_ = static_cast<SwIspStatsBuffers *>(mem);
 	}
 
 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
@@ -268,9 +269,13 @@ void IPASoftIsp::computeParams(const uint32_t frame)
 }
 
 void IPASoftIsp::processStats(const uint32_t frame,
-			      [[maybe_unused]] const uint32_t bufferId,
+			      const uint32_t bufferId,
 			      const ControlList &sensorControls)
 {
+	/* The statistics of this frame, in the buffer the ISP wrote them to */
+	const SwIspStats *stats =
+		&stats_->buffers[std::min<uint32_t>(bufferId, SwIspStatsBuffers::kInvalid)];
+
 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
 
 	std::tie(frameContext.sensor.exposure, frameContext.sensor.gain) =
@@ -278,7 +283,7 @@ void IPASoftIsp::processStats(const uint32_t frame,
 
 	ControlList metadata(controls::controls);
 	for (const auto &algo : algorithms())
-		algo->process(context_, frame, frameContext, stats_, metadata);
+		algo->process(context_, frame, frameContext, stats, metadata);
 	metadataReady.emit(frame, metadata);
 
 	ControlList ctrls(context_.sensorControls);

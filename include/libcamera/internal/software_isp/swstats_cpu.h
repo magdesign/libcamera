@@ -148,7 +148,9 @@ private:
 	BayerFormat::Order quadBayerOrder_ = BayerFormat::RGGB;
 
 	std::vector<SwIspStats> stats_;
-	SharedMemObject<SwIspStats> sharedStats_;
+	SharedMemObject<SwIspStatsBuffers> sharedStats_;
+	/* Next buffer of sharedStats_ for a frame with statistics */
+	unsigned int nextBuffer_ = 0;
 	Benchmark bench_;
 };
 
