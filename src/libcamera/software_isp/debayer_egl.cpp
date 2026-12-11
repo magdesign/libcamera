@@ -837,7 +837,16 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 		goto error;
 	}
 
+	egl_.syncOutput();
+
 	metadata.planes()[0].bytesused = output->planes()[0].length;
+
+	/*
+	 * The picture is ready: hand it out before the statistics, which take
+	 * about as long again for big frames on the CPU and would only delay
+	 * the preview. The input buffer stays until they are done.
+	 */
+	outputBufferReady.emit(output);
 
 	/* Calculate stats for the whole frame */
 	if (frame % SwStatsCpu::kStatPerNumFrames) {
@@ -857,10 +866,8 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 	}
 	inDmaSyncer.reset();
 
-	egl_.syncOutput();
 	bench_.finishFrame();
 
-	outputBufferReady.emit(output);
 	inputBufferReady.emit(input);
 
 	return;
