@@ -369,8 +369,18 @@ void AwbAlgorithmBase::process(awb::ActiveState &state,
 			       const AwbStats &stats, unsigned int lux,
 			       ControlList &metadata)
 {
-	if (!stats.valid())
+	/*
+	 * Report the gains the frame was processed with even when its
+	 * statistics give no new estimate (a very dark scene): a RAW frame
+	 * developed by the application needs them for its white balance.
+	 */
+	if (!stats.valid()) {
+		metadata.set(controls::AwbEnable, frameContext.autoEnabled);
+		metadata.set(controls::ColourGains, { static_cast<float>(frameContext.gains.r()),
+						      static_cast<float>(frameContext.gains.b()) });
+		metadata.set(controls::ColourTemperature, frameContext.colourTemperature);
 		return;
+	}
 
 	auto awbResult = impl_->calculateAwb(stats, lux, { currentMode_->ctLo,
 							   currentMode_->ctHi });
