@@ -1538,6 +1538,20 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 			format.fourcc = data_->video_->toV4L2PixelFormat(cfg.pixelFormat);
 			format.size = cfg.size;
 
+			/*
+			 * Ask for the stride configure() requests for the
+			 * capture, so that the stride reported for a RAW
+			 * stream is the one its buffers have.
+			 */
+			if (data_->swIsp_) {
+				uint32_t bpl = data_->swIsp_->preferredInputStride(cfg.pixelFormat,
+										   cfg.size);
+				if (bpl) {
+					format.planes[0].bpl = bpl;
+					format.planesCount = 1;
+				}
+			}
+
 			int ret = data_->video_->tryFormat(&format);
 			if (ret < 0)
 				return Invalid;
