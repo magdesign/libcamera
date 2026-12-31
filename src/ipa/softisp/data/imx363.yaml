@@ -18,6 +18,10 @@ algorithms:
       # light sources below, not on the mean of a scene full of wood or
       # bricks, and never leave the colours of real light sources.
       greyDistance: 0.15
+      # Keep part of the cast of warm light, in mired towards 5000 K: a
+      # white wall under a 2900 K lamp came out blue-grey.
+      warmthReference: 5000
+      warmthKeep: 0.3
       colourGains:
         - ct: 2300
           gains: [ 1.0683, 3.3863 ]
@@ -30,31 +34,32 @@ algorithms:
         - ct: 7500
           gains: [ 2.4046, 1.2739 ]
   - Ccm:
+      # Chromatix matrices with 12 % more saturation (BT.601 luma kept)
       ccms:
         - ct: 2500
-          ccm: [ 1.5120, -0.4018, -0.1102,
-                 -0.2398, 1.3632, -0.1234,
-                 0.0022, -0.9536, 1.9514 ]
+          ccm: [ 1.6561, -0.5186, -0.1375,
+                 -0.3060, 1.4582, -0.1523,
+                 -0.0349, -1.1366, 2.1715 ]
           offsets: [ 0, 0, 0 ]
         - ct: 2900
-          ccm: [ 1.5020, -0.4018, -0.1002,
-                 -0.2398, 1.3732, -0.1334,
-                 0.0172, -0.8336, 1.8164 ]
+          ccm: [ 1.6450, -0.5209, -0.1241,
+                 -0.3058, 1.4671, -0.1613,
+                 -0.0180, -1.0045, 2.0225 ]
           offsets: [ 0, 0, 0 ]
         - ct: 3900
-          ccm: [ 1.5950, -0.5476, -0.0474,
-                 -0.2585, 1.4128, -0.1543,
-                 0.0629, -0.6156, 1.5527 ]
+          ccm: [ 1.7465, -0.6848, -0.0618,
+                 -0.3294, 1.5109, -0.1815,
+                 0.0306, -0.7609, 1.7304 ]
           offsets: [ 0, 0, 0 ]
         - ct: 5000
-          ccm: [ 1.5531, -0.6649, 0.1118,
-                 -0.1345, 1.1823, -0.0478,
-                 0.0673, -0.6909, 1.6236 ]
+          ccm: [ 1.6923, -0.7947, 0.1024,
+                 -0.1978, 1.2742, -0.0764,
+                 0.0282, -0.8238, 1.7956 ]
           offsets: [ 0, 0, 0 ]
         - ct: 6500
-          ccm: [ 1.5531, -0.6649, 0.1118,
-                 -0.1345, 1.1823, -0.0478,
-                 0.0673, -0.6909, 1.6236 ]
+          ccm: [ 1.6923, -0.7947, 0.1024,
+                 -0.1978, 1.2742, -0.0764,
+                 0.0282, -0.8238, 1.7956 ]
           offsets: [ 0, 0, 0 ]
   - Lsc:
       type: table
@@ -113,15 +118,18 @@ algorithms:
                213, 173, 143, 127, 118, 111, 106, 103, 102, 102, 105, 110, 117, 126, 141, 169, 210 ]
   - Adjust:
       # Lamp light in the shadows and veiling glare of the lens make indoor
-      # pictures hazy under the plain gamma curve: take the darkest 2 %
-      # as black (at most 0.15 of the display range) and add an S-curve.
+      # pictures hazy under the plain gamma curve: take most of the
+      # brightness of the darkest 2 % away (at most 0.1 of the display
+      # range) and add an S-curve. All of it, up to 0.15, made dark
+      # furniture too black.
       toneContrast: 0.15
       blackPoint:
         percentile: 0.02
-        strength: 1.0
-        max: 0.15
+        strength: 0.7
+        max: 0.10
       # Automatic levels: stretch scenes whose brightest 0.5 % stay below
-      # white (never more than to 0.85 of the range), move the median half
+      # white (never more than to 0.95 of the range:
+      # 0.85 made bright walls glare), move the median half
       # way towards 0.36, and give flat scenes more S-curve than wide ones.
       # Matched to an Android picture of a lamp-lit kitchen: black at the
       # darkest 2 % (darkest 0.5 % at 3 of 255, Android 4), median 93
@@ -130,14 +138,16 @@ algorithms:
       # S-curve of up to 0.45 and a midtone exponent of at least 0.8 left
       # a tenth of such a picture at 0 or 1. Up to 0.2 and down to 0.6
       # keep the shadows readable (lamp-lit room: median 24 -> 41).
+      # The kitchen was matched with a black point of up to 0.15 and an
+      # exponent of up to 1.25, which darkened bright scenes too much.
       whitePoint:
         percentile: 0.005
-        min: 0.85
+        min: 0.95
       midtone:
         target: 0.36
         strength: 0.5
         min: 0.6
-        max: 1.25
+        max: 1.12
       autoContrast:
         min: 0.1
         max: 0.2
