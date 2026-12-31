@@ -731,6 +731,12 @@ void SimpleCameraData::createPdaf()
 					   props->phaseDetection);
 		if (pdaf_) {
 			pdaf_->measured.connect(this, &SimpleCameraData::phaseMeasured);
+			pdaf_->exposureLines = [this](uint32_t sequence) -> uint32_t {
+				ControlList ctrls = delayedCtrls_->get(sequence);
+				if (!ctrls.contains(V4L2_CID_EXPOSURE))
+					return 0;
+				return std::max(ctrls.get(V4L2_CID_EXPOSURE).get<int32_t>(), 0);
+			};
 			return;
 		}
 	}
@@ -1769,6 +1775,12 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 		if (ret)
 			LOG(SimplePipeline, Warning)
 				<< "Phase detection data not available: " << ret;
+
+		IPACameraSensorInfo info;
+		data->pdaf_->lineDurationNs =
+			!data->sensor_->sensorInfo(&info) && info.pixelRate
+				? info.minLineLength * 1000000000ULL / info.pixelRate
+				: 0;
 	}
 
 	if (requested_bpl && captureFormat.planes[0].bpl != requested_bpl) {

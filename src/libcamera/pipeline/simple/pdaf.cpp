@@ -446,6 +446,12 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 	 * When its exposure began before the lens settled, it shows the old
 	 * focus, or a mixture.
 	 */
+	uint64_t exposed = metadata.timestamp;
+	if (lineDurationNs && exposureLines) {
+		exposed += static_cast<uint64_t>(modeSize_.height * window_.y) * lineDurationNs;
+		exposed -= std::min(exposed, exposureLines(metadata.sequence) * lineDurationNs);
+	}
+
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	uint64_t nowNs = now.tv_sec * 1000000000ULL + now.tv_nsec;
@@ -455,7 +461,7 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 	 * old frames would only delay the focus.
 	 */
 	if (metadata.status == FrameMetadata::FrameSuccess &&
-	    metadata.timestamp >= settledAt_ &&
+	    exposed >= settledAt_ &&
 	    nowNs - metadata.timestamp < pdaf::kMaxAgeNs) {
 		MappedFrameBuffer mapped(buffer, MappedFrameBuffer::MapFlag::Read);
 		if (mapped.isValid()) {

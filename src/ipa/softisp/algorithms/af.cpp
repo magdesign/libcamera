@@ -148,7 +148,8 @@ Af::Af()
 	  focusedScore_(0.0), focusedLuma_(0.0), lastScore_(0.0), exposure_(0.0),
 	  searchExposure_(0.0), lastExposure_(0.0), abortsLeft_(kMaxAborts),
 	  dropCount_(0), waitCount_(0), locked_(false), skip_(false),
-	  pdFrames_(0), pdUnusable_(0), pdSettle_(0), pdMoves_(0), pdOutside_(0)
+	  pdFrames_(0), pdUnusable_(0), pdSettle_(0), pdMoves_(0),
+	  pdMoveFrame_(0), pdOutside_(0)
 {
 	pd_ = { 300.0, 0.5, 0.2, 0.3, 1.0, 3, 2, 4, 0.0 };
 }
@@ -638,9 +639,15 @@ void Af::startPhaseMove()
  * lens by the disparity (its sign says the direction, its size the
  * distance, near focus about stepsPerPixel lens steps per pixel).
  */
-bool Af::phaseStep(IPAContext &context, float shift, float confidence)
+bool Af::phaseStep(IPAContext &context, uint32_t frame, float shift,
+		   float confidence)
 {
-	if (confidence >= pd_.minConfidence && std::abs(shift) <= pd_.focusedShift) {
+	/*
+	 * In dim light the confidence stays low even in focus: after a move
+	 * the disparity it led to is enough, more moves only go back and forth.
+	 */
+	const double needed = pdMoves_ ? pd_.lowConfidence : pd_.minConfidence;
+	if (confidence >= needed && std::abs(shift) <= pd_.focusedShift) {
 		phase_ = Phase::Focused;
 		afState_ = controls::AfStateFocused;
 		pdOutside_ = 0;
@@ -666,9 +673,18 @@ bool Af::phaseStep(IPAContext &context, float shift, float confidence)
 	/* the lens steps of the disparity: measured curve or proportional */
 	double move = shiftToSteps_.empty() ? -shift * pd_.stepsPerPixel
 					    : -shiftToSteps_.eval(shift);
-	/* less sure: only in its direction, at most a few contrast steps */
-	if (confidence < pd_.minConfidence)
-		move = std::clamp(move, -3.0 * step_, 3.0 * step_);
+	/*
+	 * Less sure: only in its direction, at most a few contrast steps, and
+	 * more the closer the confidence is to the one needed. A lens far from
+	 * focus, as after a close-up, measures the right way with a low one.
+	 */
+	if (confidence < pd_.minConfidence) {
+		double sure = std::clamp((confidence - pd_.lowConfidence) /
+						 (pd_.minConfidence - pd_.lowConfidence),
+					 0.0, 1.0);
+		double limit = 3.0 * step_ * (1.0 + 4.0 * sure);
+		move = std::clamp(move, -limit, limit);
+	}
 
 	int32_t target = std::clamp<int32_t>(position_ + std::lround(move),
 					     scanMin_, scanMax_);
@@ -686,11 +702,12 @@ bool Af::phaseStep(IPAContext &context, float shift, float confidence)
 	moveTo(context, target);
 	pdMoves_++;
 	pdSettle_ = pd_.settleFrames;
+	pdMoveFrame_ = frame;
 
 	return true;
 }
 
-bool Af::processPhase(IPAContext &context, [[maybe_unused]] uint32_t frame,
+bool Af::processPhase(IPAContext &context, uint32_t frame,
 		      float shift, float confidence)
 {
 	if (!hasLens_)
@@ -707,6 +724,13 @@ bool Af::processPhase(IPAContext &context, [[maybe_unused]] uint32_t frame,
 
 	/* the sensor's disparity at the sharpest position */
 	shift -= pd_.shiftOffset;
+
+	/*
+	 * The next frame was already exposed when this one led to a move. It
+	 * is not measured, unless its measurement crossed the move.
+	 */
+	if (pdMoves_ && frame - pdMoveFrame_ <= 1)
+		return false;
 
 	/* the lens is still moving */
 	if (pdSettle_) {
@@ -749,7 +773,7 @@ bool Af::processPhase(IPAContext &context, [[maybe_unused]] uint32_t frame,
 		break;
 	}
 
-	return phaseStep(context, shift, confidence);
+	return phaseStep(context, frame, shift, confidence);
 }
 
 REGISTER_IPA_ALGORITHM(Af, "Af")

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <span>
 #include <stdint.h>
@@ -86,10 +87,18 @@ public:
 
 	/*
 	 * The lens was moved by @a distance, as a fraction of its range (1
-	 * when unknown): frames that started before it settled show the old
-	 * focus and are not measured.
+	 * when unknown): frames exposed before it settled show the old focus
+	 * and are not measured.
 	 */
 	void lensMoved(float distance);
+
+	/*
+	 * Exposure of a frame, in lines, and the time a line takes: with them
+	 * frames are used as soon as their exposure began after the lens
+	 * settled.
+	 */
+	std::function<uint32_t(uint32_t sequence)> exposureLines;
+	uint64_t lineDurationNs = 0;
 
 	/* Disparity of the window, with the sequence number of the frame */
 	Signal<uint32_t, const pdaf::Disparity &> measured;

@@ -175,14 +175,24 @@ algorithms:
       # window): the disparity grows with the lens position and is zero
       # where the picture is sharpest; 1 pixel is about 300-320 lens steps
       # near focus, 200-250 far from it, confident (> 0.6) from 1000 to
-      # 3300.
+      # 3300. shiftToSteps is the measured curve (2026-12-31, mean of
+      # scenes in focus at 1767, 1968 and 2006, which differ by up to 10%):
+      # one move then lands within the accepted
+      # disparity. Frames exposed while the lens moved are recognised by
+      # their time, no settle frames are needed.
       phaseDetection:
+        shiftToSteps: [ -9.44, -1968, -7.8, -1640, -6.0, -1285, -4.4, -960,
+                        -3.39, -795, -2.25, -585, -1.31, -372, -0.92, -275,
+                        -0.55, -167, -0.2, -64, 0.0, 0, 0.25, 87, 0.43, 143,
+                        0.6, 200, 0.77, 253, 0.94, 305, 1.09, 350, 1.26, 402,
+                        1.46, 455, 1.87, 560, 2.34, 662, 3.32, 850,
+                        4.57, 1060, 5.89, 1265, 7.2, 1433 ]
         stepsPerPixel: 280
         minConfidence: 0.5
         lowConfidence: 0.2
-        focusedShift: 0.3
+        focusedShift: 0.15
         refocusShift: 1.0
-        refocusFrames: 3
-        settleFrames: 1
+        refocusFrames: 2
+        settleFrames: 0
         maxMoves: 4
 ...

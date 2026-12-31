@@ -55,7 +55,8 @@ private:
 
 	bool phaseUsable() const;
 	void startPhaseMove();
-	bool phaseStep(IPAContext &context, float shift, float confidence);
+	bool phaseStep(IPAContext &context, uint32_t frame, float shift,
+		       float confidence);
 
 	void startSearch();
 	void searchStep(IPAContext &context, double contrast);
@@ -138,6 +139,7 @@ private:
 	unsigned int pdUnusable_;
 	unsigned int pdSettle_;
 	unsigned int pdMoves_;
+	uint32_t pdMoveFrame_;
 	unsigned int pdOutside_;
 };
 
