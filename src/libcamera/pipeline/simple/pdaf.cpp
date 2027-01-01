@@ -349,6 +349,7 @@ SimplePdaf::create(MediaEntity *receiver, unsigned int pictureSource,
 SimplePdaf::~SimplePdaf()
 {
 	stop();
+	release();
 }
 
 int SimplePdaf::configure(const Size &sensorSize, uint32_t code)
@@ -426,6 +427,7 @@ int SimplePdaf::start()
 	ret = video_->streamOn();
 	if (ret < 0) {
 		stop();
+		release();
 		return ret;
 	}
 
@@ -439,6 +441,13 @@ void SimplePdaf::stop()
 
 	video_->streamOff();
 	video_->bufferReady.disconnect(this, &SimplePdaf::bufferReady);
+}
+
+void SimplePdaf::release()
+{
+	if (buffers_.empty())
+		return;
+
 	video_->releaseBuffers();
 	buffers_.clear();
 }

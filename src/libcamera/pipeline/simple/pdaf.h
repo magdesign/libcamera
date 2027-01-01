@@ -84,6 +84,8 @@ public:
 
 	int start();
 	void stop();
+	/* Free the buffers, when no stream of the device runs any more */
+	void release();
 
 	/*
 	 * The lens was moved by @a distance, as a fraction of its range (1

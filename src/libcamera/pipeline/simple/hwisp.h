@@ -63,6 +63,8 @@ public:
 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
 	int start(unsigned int bufferCount);
 	void stop();
+	/* Free the buffers, when no stream of the device runs any more */
+	void release();
 	int queueBuffer(FrameBuffer *buffer);
 
 	void setParams(const DebayerParams &params);

@@ -260,6 +260,7 @@ SimpleHwIsp::create(MediaEntity *receiver, MediaEntity *rawOutput)
 SimpleHwIsp::~SimpleHwIsp()
 {
 	stop();
+	release();
 }
 
 PixelFormat SimpleHwIsp::format()
@@ -374,6 +375,10 @@ void SimpleHwIsp::stop()
 
 	running_ = false;
 	video_->streamOff();
+}
+
+void SimpleHwIsp::release()
+{
 	video_->releaseBuffers();
 }
 

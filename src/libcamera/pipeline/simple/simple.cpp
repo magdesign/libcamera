@@ -2159,7 +2159,17 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	}
 
 	video->streamOff();
+
+	/*
+	 * Free the buffers only when all streams have stopped. That removes
+	 * them from the IOMMU, which disturbs the streams of the same device:
+	 * on SDM845 the image pipeline overflows.
+	 */
 	video->releaseBuffers();
+	if (data->useHwIsp_)
+		data->hwIsp_->release();
+	if (data->pdaf_)
+		data->pdaf_->release();
 
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
 
