@@ -11,6 +11,9 @@
 
 #include "debayer.h"
 
+#include "libcamera/internal/mapped_framebuffer.h"
+#include "libcamera/internal/software_isp/swstats_cpu.h"
+
 namespace libcamera {
 
 /**
@@ -373,6 +376,45 @@ bool Debayer::isStandardBayerOrder(BayerFormat::Order order)
 {
 	return order == BayerFormat::BGGR || order == BayerFormat::GBRG ||
 	       order == BayerFormat::GRBG || order == BayerFormat::RGGB;
+}
+
+/**
+ * \brief Configure the statistics for processStats()
+ * \param[in] inputCfg The input configuration
+ * \return 0 on success, a negative errno on failure
+ */
+int Debayer::configureStats(const StreamConfiguration &inputCfg)
+{
+	if (stats().configure(inputCfg) != 0)
+		return -EINVAL;
+
+	stats().setWindow(Rectangle(inputCfg.size));
+
+	return 0;
+}
+
+/**
+ * \brief Calculate only the statistics of a frame
+ * \param[in] frame The frame number
+ * \param[in] input The raw frame, null if there is none
+ */
+void Debayer::processStats(uint32_t frame, FrameBuffer *input)
+{
+	/* Statistics are due every few frames, skip one without an image */
+	if (!input || frame % SwStatsCpu::kStatPerNumFrames) {
+		stats().skipFrame(frame);
+	} else {
+		DmaSyncer sync(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+		MappedFrameBuffer mapped(input, MappedFrameBuffer::MapFlag::Read);
+
+		if (mapped.isValid())
+			stats().processFrame(frame, 0, mapped);
+		else
+			stats().skipFrame(frame);
+	}
+
+	if (input)
+		inputBufferReady.emit(input);
 }
 
 } /* namespace libcamera */

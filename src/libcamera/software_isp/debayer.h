@@ -29,6 +29,7 @@ namespace libcamera {
 
 class CameraManager;
 class FrameBuffer;
+class SwStatsCpu;
 
 LOG_DECLARE_CATEGORY(Debayer)
 
@@ -50,12 +51,19 @@ public:
 	virtual uint32_t preferredInputStride([[maybe_unused]] const PixelFormat &inputFormat, [[maybe_unused]] const Size &size) { return 0; }
 
 	virtual void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params) = 0;
+	/*
+	 * Only the statistics of a frame, for pictures processed elsewhere: of
+	 * the image in input, or a report without statistics if it is null.
+	 */
+	void processStats(uint32_t frame, FrameBuffer *input);
+	int configureStats(const StreamConfiguration &inputCfg);
 	virtual int start() { return 0; }
 	virtual void stop() {}
 
 	virtual SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) = 0;
 
 	virtual const SharedFD &getStatsFD() = 0;
+	virtual SwStatsCpu &stats() = 0;
 
 	unsigned int frameSize() { return outputConfig_.frameSize; }
 

@@ -71,6 +71,10 @@ public:
 	int exportBuffers(const Stream *stream, unsigned int count,
 			  std::vector<std::unique_ptr<FrameBuffer>> *buffers);
 
+	int configureStats(const StreamConfiguration &inputCfg,
+			   const ipa::softisp::IPAConfigInfo &configInfo,
+			   ControlInfoMap *ipaControls);
+
 	void processStats(const uint32_t frame, const uint32_t bufferId,
 			  const ControlList &sensorControls);
 	void processPhase(const uint32_t frame, float shift, float confidence);
@@ -83,6 +87,9 @@ public:
 			 const std::map<const Stream *, FrameBuffer *> &outputs);
 
 	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output);
+
+	const DebayerParams &computeParams(uint32_t frame);
+	void queueStats(uint32_t frame, FrameBuffer *input);
 
 	Signal<FrameBuffer *> inputBufferReady;
 	Signal<FrameBuffer *> outputBufferReady;
@@ -105,6 +112,7 @@ private:
 	DmaBufAllocator dmaHeap_;
 	bool ccmEnabled_;
 	bool lscEnabled_;
+	bool statsOnly_ = false;
 	SizeRange outputSizeLimits_;
 
 	std::unique_ptr<ipa::softisp::IPAProxySoftIsp> ipa_;

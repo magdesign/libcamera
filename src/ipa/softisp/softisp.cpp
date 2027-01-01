@@ -88,6 +88,9 @@ private:
 	/* Local parameter storage */
 	struct IPAContext context_;
 
+	/* Gain of the last frame with known sensor settings */
+	float sensorGain_ = 1.0f;
+
 	/* Last lens position sent to the pipeline handler */
 	std::optional<int32_t> lastLensPosition_;
 };
@@ -267,6 +270,7 @@ void IPASoftIsp::computeParams(const uint32_t frame)
 	for (const auto &algo : algorithms())
 		algo->prepare(context_, frame, frameContext, params_);
 	params_->combinedMatrix = context_.activeState.combinedMatrix;
+	params_->sensorGain = sensorGain_;
 
 	paramsComputed.emit(frame);
 }
@@ -283,6 +287,7 @@ void IPASoftIsp::processStats(const uint32_t frame,
 
 	std::tie(frameContext.sensor.exposure, frameContext.sensor.gain) =
 		agc::extractControls(sensorControls, context_.camHelper.get());
+	sensorGain_ = frameContext.sensor.gain;
 
 	ControlList metadata(controls::controls);
 	for (const auto &algo : algorithms())

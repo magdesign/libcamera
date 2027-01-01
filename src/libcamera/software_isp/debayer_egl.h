@@ -63,6 +63,7 @@ public:
 	void stop() override;
 
 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
+	SwStatsCpu &stats() override { return *stats_; }
 
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
 

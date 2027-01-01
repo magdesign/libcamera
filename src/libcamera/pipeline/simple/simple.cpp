@@ -7,6 +7,7 @@
  */
 
 #include <algorithm>
+#include <cmath>
 #include <iterator>
 #include <list>
 #include <map>
@@ -46,10 +47,13 @@
 #include "libcamera/internal/media_device.h"
 #include "libcamera/internal/pipeline_handler.h"
 #include "libcamera/internal/request.h"
+#include "libcamera/internal/software_isp/quad_bayer.h"
 #include "libcamera/internal/software_isp/software_isp.h"
+#include "libcamera/internal/software_isp/swstats_cpu.h"
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "hwisp.h"
 #include "pdaf.h"
 
 namespace libcamera {
@@ -212,6 +216,7 @@ public:
 	void clear();
 
 	SimpleFrameInfo *find(uint32_t frame);
+	SimpleFrameInfo *first();
 
 private:
 	std::map<uint32_t, SimpleFrameInfo> frameInfo_;
@@ -240,6 +245,11 @@ SimpleFrameInfo *SimpleFrames::find(uint32_t frame)
 	if (info == frameInfo_.end())
 		return nullptr;
 	return &info->second;
+}
+
+SimpleFrameInfo *SimpleFrames::first()
+{
+	return frameInfo_.empty() ? nullptr : &frameInfo_.begin()->second;
 }
 
 struct SimplePipelineInfo {
@@ -335,6 +345,8 @@ public:
 		Size captureSize;
 		std::vector<PixelFormat> outputFormats;
 		SizeRange outputSizes;
+		/* The hardware image pipeline takes these images too */
+		bool hwIsp = false;
 	};
 
 	std::vector<Stream> streams_;
@@ -366,6 +378,14 @@ public:
 	std::unique_ptr<SoftwareIsp> swIsp_;
 	/* Phase detection data of a dual pixel sensor, when it sends them */
 	std::unique_ptr<SimplePdaf> pdaf_;
+	/* Image pipeline of the capture hardware, when there is one */
+	std::unique_ptr<SimpleHwIsp> hwIsp_;
+	/* It makes the pictures of the current configuration */
+	bool useHwIsp_ = false;
+	/* Its latest raw frame, for statistics, without a raw stream */
+	FrameBuffer *latestRaw_ = nullptr;
+	/* Sequence of the last raw frame */
+	uint32_t rawSequence_ = 0;
 	/* Sequence of the last frame start event */
 	std::optional<uint32_t> lastFrameStart_;
 	/* Focus lens position last set in this stream */
@@ -388,6 +408,9 @@ private:
 	void tryCompleteRequest(Request *request);
 	void conversionInputDone(FrameBuffer *buffer);
 	void conversionOutputDone(FrameBuffer *buffer);
+	void hwIspRawReady(FrameBuffer *buffer);
+	void hwIspBufferReady(FrameBuffer *buffer);
+	void queueStats(Request *request, FrameBuffer *raw);
 
 	void ispStatsReady(uint32_t frame, uint32_t bufferId);
 	void metadataReady(uint32_t frame, const ControlList &metadata);
@@ -396,6 +419,7 @@ private:
 	void setLensControls(const ControlList &lensControls);
 	void phaseMeasured(uint32_t frame, const pdaf::Disparity &disparity);
 	void createPdaf();
+	void createHwIsp();
 };
 
 class SimpleCameraConfiguration : public CameraConfiguration
@@ -411,6 +435,7 @@ public:
 	}
 
 	bool needConversion() const { return needConversion_; }
+	bool hwIsp() const { return hwIsp_; }
 	const Transform &combinedTransform() const { return combinedTransform_; }
 
 private:
@@ -427,6 +452,8 @@ private:
 
 	const SimpleCameraData::Configuration *pipeConfig_;
 	bool needConversion_;
+	/* The hardware image pipeline makes the processed stream */
+	bool hwIsp_ = false;
 	Transform combinedTransform_;
 };
 
@@ -667,6 +694,9 @@ int SimpleCameraData::init()
 	if (ret < 0)
 		return ret;
 
+	if (swIsp_)
+		createHwIsp();
+
 	/*
 	 * Generate the list of possible pipeline configurations by trying each
 	 * media bus format and size supported by the sensor.
@@ -687,6 +717,9 @@ int SimpleCameraData::init()
 
 		for (PixelFormat fmt : config.outputFormats)
 			formats_[fmt].push_back(&config);
+
+		if (config.hwIsp)
+			formats_[SimpleHwIsp::format()].push_back(&config);
 	}
 
 	properties_ = sensor_->properties();
@@ -737,6 +770,27 @@ void SimpleCameraData::createPdaf()
 					return 0;
 				return std::max(ctrls.get(V4L2_CID_EXPOSURE).get<int32_t>(), 0);
 			};
+			return;
+		}
+	}
+}
+
+/*
+ * Use the image pipeline of the capture hardware, when there is one next to
+ * the path of the raw frames. It expects a plain Bayer pattern.
+ */
+void SimpleCameraData::createHwIsp()
+{
+	if (softwareIspNeedsCellCollapse(sensor_->model()))
+		return;
+
+	for (const Entity &e : entities_) {
+		if (!e.sourceLink || e.entity == sensor_->entity())
+			continue;
+
+		hwIsp_ = SimpleHwIsp::create(e.entity, e.sourceLink->sink()->entity());
+		if (hwIsp_) {
+			hwIsp_->bufferReady.connect(this, &SimpleCameraData::hwIspBufferReady);
 			return;
 		}
 	}
@@ -834,6 +888,11 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 			config.outputFormats = { pixelFormat };
 			config.outputSizes = config.captureSize;
 		}
+
+		const BayerFormat bayer = BayerFormat::fromPixelFormat(pixelFormat);
+		config.hwIsp = hwIsp_ && bayer.isValid() && bayer.order != BayerFormat::MONO &&
+			       config.outputFormats != std::vector<PixelFormat>{ pixelFormat } &&
+			       !SimpleHwIsp::sizes(config.captureSize).empty();
 
 		configs_.push_back(config);
 	}
@@ -956,9 +1015,74 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
 	return 0;
 }
 
+/*
+ * With the hardware image pipeline each request gets its picture from there,
+ * and the raw frames serve the statistics: those of the raw stream when there
+ * is one, or else the latest when a picture is complete.
+ */
+void SimpleCameraData::hwIspRawReady(FrameBuffer *buffer)
+{
+	rawSequence_ = buffer->metadata().sequence;
+
+	if (rawStream_) {
+		queueStats(buffer->request(), buffer);
+		return;
+	}
+
+	if (latestRaw_)
+		video_->queueBuffer(latestRaw_);
+	latestRaw_ = buffer;
+}
+
+void SimpleCameraData::hwIspBufferReady(FrameBuffer *buffer)
+{
+	Request *request = buffer->request();
+
+	if (buffer->metadata().status != FrameMetadata::FrameSuccess) {
+		SimpleFrameInfo *info = frameInfo_.find(request->sequence());
+		if (info)
+			info->metadataRequired = false;
+	} else {
+		request->_d()->metadata().set(controls::SensorTimestamp,
+					      buffer->metadata().timestamp);
+
+		if (!rawStream_) {
+			FrameBuffer *raw = nullptr;
+
+			/* Only the frames whose statistics are used */
+			if (ispInFlight_ < kMaxIspInFlight &&
+			    !(request->sequence() % SwStatsCpu::kStatPerNumFrames))
+				raw = std::exchange(latestRaw_, nullptr);
+			if (raw)
+				ispInFlight_++;
+			queueStats(request, raw);
+		}
+	}
+
+	if (pipe()->completeBuffer(request, buffer))
+		tryCompleteRequest(request);
+}
+
+void SimpleCameraData::queueStats(Request *request, FrameBuffer *raw)
+{
+	const uint32_t frame = request->sequence();
+
+	sensorSequence_[frame] = raw ? raw->metadata().sequence : rawSequence_;
+	while (sensorSequence_.size() > kSensorSequenceHistory)
+		sensorSequence_.erase(sensorSequence_.begin());
+
+	hwIsp_->setParams(swIsp_->computeParams(frame));
+	swIsp_->queueStats(frame, raw);
+}
+
 void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+
+	if (useHwIsp_ && buffer->metadata().status == FrameMetadata::FrameSuccess) {
+		hwIspRawReady(buffer);
+		return;
+	}
 
 	/*
 	 * If an error occurred during capture, or if the buffer was cancelled,
@@ -1380,11 +1504,31 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
 	pipeConfig_ = nullptr;
 
+	/*
+	 * The hardware image pipeline keeps the aspect ratio of the sensor
+	 * image: prefer images of the shape of the picture, if there are any.
+	 */
+	auto sameShape = [&](const SimpleCameraData::Configuration *config) {
+		const double wanted = static_cast<double>(maxProcessedStreamSize.width) *
+				      config->captureSize.height;
+		const double shape = static_cast<double>(maxProcessedStreamSize.height) *
+				     config->captureSize.width;
+		return config->hwIsp && std::abs(wanted - shape) < 0.01 * shape;
+	};
+	const bool hwIspRequested =
+		std::any_of(config_.begin(), config_.end(), [](const StreamConfiguration &cfg) {
+			return cfg.pixelFormat == SimpleHwIsp::format();
+		}) &&
+		std::any_of(configs->begin(), configs->end(), sameShape);
+
 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
 		const Size &captureSize = pipeConfig->captureSize;
 		const Size &maxOutputSize = pipeConfig->outputSizes.max;
 		bool curCfgPacked = false;
 		bool newCfgPacked = false;
+
+		if (hwIspRequested && !sameShape(pipeConfig))
+			continue;
 
 		if (pipeConfig_) {
 			BayerFormat curBayerFmt = BayerFormat::fromPixelFormat(pipeConfig_->captureFormat);
@@ -1435,6 +1579,7 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	 * left as a future improvement.
 	 */
 	needConversion_ = config_.size() > 1 + rawCount;
+	hwIsp_ = false;
 
 	for (unsigned int i = 0; i < config_.size(); ++i) {
 		StreamConfiguration &cfg = config_[i];
@@ -1452,6 +1597,8 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 					<< cfg.toString();
 				status = Adjusted;
 			}
+		} else if (pipeConfig_->hwIsp && cfg.pixelFormat == SimpleHwIsp::format()) {
+			hwIsp_ = true;
 		} else {
 			auto it = std::find(pipeConfig_->outputFormats.begin(),
 					    pipeConfig_->outputFormats.end(),
@@ -1507,7 +1654,16 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 			}
 		}
 
-		if (!raw && !pipeConfig_->outputSizes.contains(cfg.size)) {
+		if (!raw && hwIsp_) {
+			const Size size = SimpleHwIsp::adjust(cfg.size, pipeConfig_->captureSize);
+			if (cfg.size != size) {
+				LOG(SimplePipeline, Debug)
+					<< "Adjusting size from " << cfg.size
+					<< " to " << size;
+				cfg.size = size;
+				status = Adjusted;
+			}
+		} else if (!raw && !pipeConfig_->outputSizes.contains(cfg.size)) {
 			Size adjustedSize = pipeConfig_->captureSize;
 			/*
 			 * The converter (when present) may not be able to output
@@ -1530,7 +1686,12 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 			needConversion_ = true;
 
 		/* Set the stride and frameSize. */
-		if (needConversion_ && !raw) {
+		if (!raw && hwIsp_) {
+			std::tie(cfg.stride, cfg.frameSize) =
+				data_->hwIsp_->strideAndFrameSize(cfg.size);
+			if (cfg.stride == 0)
+				return Invalid;
+		} else if (needConversion_ && !raw) {
 			std::tie(cfg.stride, cfg.frameSize) =
 				data_->converter_
 					? data_->converter_->strideAndFrameSize(cfg.pixelFormat,
@@ -1630,6 +1791,9 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 		rawFormats[cfg.captureFormat].push_back(cfg.captureSize);
 		for (PixelFormat format : cfg.outputFormats)
 			processedFormats[format].push_back(cfg.outputSizes);
+		if (cfg.hwIsp)
+			for (const Size &size : SimpleHwIsp::sizes(cfg.captureSize))
+				processedFormats[SimpleHwIsp::format()].push_back(size);
 	}
 
 	if (processedRequested && processedFormats.empty()) {
@@ -1678,8 +1842,16 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 	for (StreamRole role : roles) {
 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
 		StreamConfiguration cfg{ StreamFormats{ formats } };
-		cfg.pixelFormat = formats.begin()->first;
-		cfg.size = formats.begin()->second[0].max;
+		/*
+		 * The pictures of the hardware only on request: they come in a
+		 * few sizes, all of the sensor's aspect ratio.
+		 */
+		auto format = formats.begin();
+		if (role != StreamRole::Raw && data->hwIsp_ && formats.size() > 1 &&
+		    format->first == SimpleHwIsp::format())
+			++format;
+		cfg.pixelFormat = format->first;
+		cfg.size = format->second[0].max;
 
 		config->addConfiguration(cfg);
 	}
@@ -1790,6 +1962,10 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 			<< ", got " << captureFormat.planes[0].bpl;
 	}
 
+	data->useHwIsp_ = config->hwIsp();
+	if (data->hwIsp_ && !data->useHwIsp_)
+		data->hwIsp_->disable();
+
 	/* Configure the converter if needed. */
 	std::vector<std::reference_wrapper<const StreamConfiguration>> outputCfgs;
 	data->useConversion_ = config->needConversion();
@@ -1824,6 +2000,14 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 		configInfo.sensorControls = data->sensor_->controls();
 		if (CameraLens *focusLens = data->sensor_->focusLens())
 			configInfo.lensControls = focusLens->controls();
+		if (data->useHwIsp_) {
+			ret = data->hwIsp_->configure(format.size, format.code,
+						      outputCfgs[0].get().size);
+			if (ret)
+				return ret;
+			return data->swIsp_->configureStats(inputCfg, configInfo,
+							    &data->controlInfo_);
+		}
 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
 	}
 }
@@ -1838,7 +2022,9 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
 	 * Export buffers on the converter or capture video node, depending on
 	 * whether the converter is used or not.
 	 */
-	if (data->useConversion_ && stream != data->rawStream_)
+	if (data->useHwIsp_ && stream != data->rawStream_)
+		return data->hwIsp_->exportBuffers(count, buffers);
+	else if (data->useConversion_ && stream != data->rawStream_)
 		return data->converter_
 			       ? data->converter_->exportBuffers(stream, count, buffers)
 			       : data->swIsp_->exportBuffers(stream, count, buffers);
@@ -1885,6 +2071,7 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 
 	data->delayedCtrls_->reset();
 	data->ispInFlight_ = 0;
+	data->latestRaw_ = nullptr;
 	if (frameStartEmitter) {
 		ret = frameStartEmitter->setFrameStartEnabled(true);
 		if (ret) {
@@ -1919,6 +2106,19 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 			return ret;
 		}
 
+		if (data->useHwIsp_) {
+			/* The pictures start with the second queued request */
+			unsigned int count = 0;
+			for (const Stream &stream : data->streams_)
+				if (&stream != data->rawStream_)
+					count = std::max(count, stream.configuration().bufferCount);
+			ret = data->hwIsp_->start(count);
+			if (ret < 0) {
+				stop(camera);
+				return ret;
+			}
+		}
+
 		/* Queue all internal buffers for capture. */
 		if (!data->rawStream_)
 			for (std::unique_ptr<FrameBuffer> &buffer : data->conversionBuffers_)
@@ -1942,6 +2142,9 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	if (data->pdaf_)
 		data->pdaf_->stop();
 
+	if (data->useHwIsp_)
+		data->hwIsp_->stop();
+
 	if (data->useConversion_) {
 		if (data->converter_)
 			data->converter_->stop();
@@ -1953,6 +2156,16 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	video->releaseBuffers();
 
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
+
+	/* Requests that still wait for the metadata of their picture */
+	if (data->useHwIsp_) {
+		while (SimpleFrameInfo *info = data->frameInfo_.first()) {
+			Request *request = info->request;
+			data->frameInfo_.destroy(info->frame);
+			cancelRequest(request);
+		}
+		data->latestRaw_ = nullptr;
+	}
 
 	data->frameInfo_.clear();
 	data->clearIncompleteRequests();
@@ -1967,6 +2180,7 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	int ret;
 
 	std::map<const Stream *, FrameBuffer *> buffers;
+	FrameBuffer *hwBuffer = nullptr;
 	bool metadataRequired = false;
 
 	for (auto &[stream, buffer] : request->buffers()) {
@@ -1975,7 +2189,10 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 		 * queue, it will be handed to the converter in the capture
 		 * completion handler.
 		 */
-		if (data->useConversion_ && stream != data->rawStream_) {
+		if (data->useHwIsp_ && stream != data->rawStream_) {
+			metadataRequired = true;
+			hwBuffer = buffer;
+		} else if (data->useConversion_ && stream != data->rawStream_) {
 			buffers.emplace(stream, buffer);
 			metadataRequired = !!data->swIsp_;
 		} else {
@@ -1986,6 +2203,16 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	}
 
 	data->frameInfo_.create(request, metadataRequired);
+	if (data->useHwIsp_) {
+		data->swIsp_->queueRequest(request->sequence(), request->controls());
+		if (!hwBuffer)
+			return 0;
+		/* The first picture shall not show the settings of the last run */
+		if (!request->sequence())
+			data->hwIsp_->setParams(data->swIsp_->computeParams(0));
+		return data->hwIsp_->queueBuffer(hwBuffer);
+	}
+
 	if (data->useConversion_) {
 		data->conversionQueue_.push({ request, std::move(buffers) });
 		if (data->swIsp_)

@@ -32,6 +32,8 @@ struct DebayerParams {
 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
 	float demosaicStrength = 1.0;
 	float chromaDenoise = 0.0;
+	/* Gain of the sensor, for noise filters that know its noise */
+	float sensorGain = 1.0;
 
 	/**
 	 * To prevent OpenGL alignment issues, the number of bytes in each row

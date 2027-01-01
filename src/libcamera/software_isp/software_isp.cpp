@@ -330,6 +330,8 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 	if (ret < 0)
 		return ret;
 
+	statsOnly_ = false;
+
 	ret = debayer_->configure(inputCfg, outputCfgs, ccmEnabled_, lscEnabled_);
 	if (ret < 0)
 		return ret;
@@ -338,6 +340,36 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 		<< "Input " << inputCfg.size
 		<< "-" << BayerFormat::fromPixelFormat(inputCfg.pixelFormat)
 		<< " stride " << inputCfg.stride;
+
+	return 0;
+}
+
+/**
+ * \brief Configure the SoftwareIsp for statistics without pictures
+ * \param[in] inputCfg The input configuration
+ * \param[in] configInfo The IPA configuration data, received from the pipeline handler
+ * \param[out] ipaControls The IPA controls to update
+ *
+ * For pictures processed by the hardware: the SoftwareIsp computes their
+ * parameters with computeParams(), from the raw frames given to queueStats().
+ *
+ * \return 0 on success, a negative errno on failure
+ */
+int SoftwareIsp::configureStats(const StreamConfiguration &inputCfg,
+				const ipa::softisp::IPAConfigInfo &configInfo,
+				ControlInfoMap *ipaControls)
+{
+	ASSERT(ipa_ && debayer_);
+
+	int ret = ipa_->configure(configInfo, ipaControls);
+	if (ret < 0)
+		return ret;
+
+	ret = debayer_->configureStats(inputCfg);
+	if (ret < 0)
+		return ret;
+
+	statsOnly_ = true;
 
 	return 0;
 }
@@ -421,6 +453,9 @@ int SoftwareIsp::start()
 
 	ispWorkerThread_.start();
 
+	if (statsOnly_)
+		return 0;
+
 	return debayer_->invokeMethod(&Debayer::start,
 				      ConnectionTypeBlocking);
 }
@@ -438,8 +473,9 @@ void SoftwareIsp::stop()
 	if (!ispWorkerThread_.isRunning())
 		return;
 
-	debayer_->invokeMethod(&Debayer::stop,
-			       ConnectionTypeBlocking);
+	if (!statsOnly_)
+		debayer_->invokeMethod(&Debayer::stop,
+				       ConnectionTypeBlocking);
 
 	ispWorkerThread_.exit();
 	ispWorkerThread_.wait();
@@ -472,6 +508,34 @@ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *outpu
 	ipa_->computeParams(frame);
 	debayer_->invokeMethod(&Debayer::process,
 			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+}
+
+/**
+ * \brief Compute the parameters for the picture of a frame
+ * \param[in] frame The frame number
+ * \return The parameters, valid until the next call
+ */
+const DebayerParams &SoftwareIsp::computeParams(uint32_t frame)
+{
+	ipa_->computeParams(frame);
+	return debayerParams_;
+}
+
+/**
+ * \brief Queue a raw frame for its statistics only
+ * \param[in] frame The frame number
+ * \param[in] input The raw frame, null if there is none for this frame
+ *
+ * The metadata of the frame follow in any case; \a input is given back
+ * through the inputBufferReady signal.
+ */
+void SoftwareIsp::queueStats(uint32_t frame, FrameBuffer *input)
+{
+	if (input)
+		queuedInputBuffers_.push_back(input);
+
+	debayer_->invokeMethod(&Debayer::processStats, ConnectionTypeQueued,
+			       frame, input);
 }
 
 void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)
