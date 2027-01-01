@@ -122,6 +122,9 @@ private:
 	bool active_ = false;
 	/* CLOCK_MONOTONIC time, in ns, after which frames show the lens settled */
 	uint64_t settledAt_ = 0;
+	/* Measurements in a row that showed the same, and the last one */
+	unsigned int steady_ = 0;
+	float lastShift_ = 0.0f;
 	std::vector<std::unique_ptr<FrameBuffer>> buffers_;
 };
 

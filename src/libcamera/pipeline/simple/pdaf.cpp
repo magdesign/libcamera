@@ -47,6 +47,15 @@ constexpr int kMaxShift = 24;
 constexpr uint64_t kLensSettleNs = 30'000'000;
 constexpr uint64_t kLensTravelNs = 150'000'000;
 
+/*
+ * After this many measurements in a row that differ by less than
+ * kSteadyShift, without a lens move, only one frame in kSteadyInterval is
+ * measured. The first different one brings back the full rate.
+ */
+constexpr unsigned int kSteadyCount = 10;
+constexpr float kSteadyShift = 1.0f;
+constexpr unsigned int kSteadyInterval = 3;
+
 /* Frames older than this when they arrive are not measured */
 constexpr uint64_t kMaxAgeNs = 100'000'000;
 
@@ -400,6 +409,7 @@ int SimplePdaf::start()
 		return ret;
 
 	video_->bufferReady.connect(this, &SimplePdaf::bufferReady);
+	steady_ = 0;
 
 	for (std::unique_ptr<FrameBuffer> &buffer : buffers_)
 		video_->queueBuffer(buffer.get());
@@ -428,6 +438,7 @@ void SimplePdaf::lensMoved(float distance)
 {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
+	steady_ = 0;
 	settledAt_ = now.tv_sec * 1000000000ULL + now.tv_nsec + pdaf::kLensSettleNs +
 		     static_cast<uint64_t>(std::clamp(distance, 0.0f, 1.0f) * pdaf::kLensTravelNs);
 }
@@ -460,7 +471,10 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 	 * Measure only frames that are recent: when measuring falls behind,
 	 * old frames would only delay the focus.
 	 */
-	if (metadata.status == FrameMetadata::FrameSuccess &&
+	const bool due = steady_ < pdaf::kSteadyCount ||
+			 metadata.sequence % pdaf::kSteadyInterval == 0;
+
+	if (metadata.status == FrameMetadata::FrameSuccess && due &&
 	    exposed >= settledAt_ &&
 	    nowNs - metadata.timestamp < pdaf::kMaxAgeNs) {
 		MappedFrameBuffer mapped(buffer, MappedFrameBuffer::MapFlag::Read);
@@ -473,6 +487,12 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 				<< "Phase detection frame " << metadata.sequence
 				<< ": disparity " << d.shift << " confidence "
 				<< d.confidence;
+
+			if (std::abs(d.shift - lastShift_) < pdaf::kSteadyShift)
+				steady_++;
+			else
+				steady_ = 0;
+			lastShift_ = d.shift;
 
 			measured.emit(metadata.sequence, d);
 		}

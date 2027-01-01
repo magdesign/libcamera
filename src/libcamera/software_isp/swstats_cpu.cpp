@@ -628,11 +628,11 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 		/* Skip every 3th and 4th line, sample every other 2x2 block */
 		ySkipMask_ = 0x02;
 		/*
-		 * Big frames (12 MP: 1.5 million samples even so) take one line
-		 * pair in four: the statistics then stay within a frame time.
+		 * Big frames take one line pair in eight, 190000 samples at
+		 * 12 MP: the statistics then stay within a frame time.
 		 */
 		if (inputCfg.size.width * inputCfg.size.height > 8000000)
-			ySkipMask_ = 0x06;
+			ySkipMask_ = 0x0e;
 		xShift_ = 0;
 		sumShift_ = 0;
 		processFrame_ = &SwStatsCpu::processBayerFrame2;
@@ -757,6 +757,16 @@ void SwStatsCpu::processQuadBayerFrame(MappedFrameBuffer &in)
 		statsQuadRGGB10P(rows, stats_[0]);
 		src += stride_ * 8;
 	}
+}
+
+/**
+ * \brief Report a frame without statistics
+ * \param[in] frame The frame number
+ */
+void SwStatsCpu::skipFrame(uint32_t frame)
+{
+	sharedStats_->buffers[SwIspStatsBuffers::kInvalid].valid = false;
+	statsReady.emit(frame, SwIspStatsBuffers::kInvalid);
 }
 
 /**
