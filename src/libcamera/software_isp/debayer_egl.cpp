@@ -387,22 +387,13 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	outputSize_ = outputCfg.size;
 	nativeOutputSize_ = outSizeRange.max;
 
-	if (quadBayer_) {
-		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
-	} else {
-		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
-			    ~(inputConfig_.patternSize.width - 1);
-		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
-			    ~(inputConfig_.patternSize.height - 1);
-		window_.width = outputCfg.size.width;
-		window_.height = outputCfg.size.height;
-	}
-
 	/*
-	 * Don't pass x,y from window_ since process() already adjusts for it.
-	 * But crop the window to 2/3 of its width and height for speedup.
+	 * The output is scaled from the input and cropped to its shape: measure
+	 * the part of the input that the picture shows, not as many pixels as
+	 * the output has.
 	 */
-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
+	window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
+	stats_->setWindow(window_);
 
 	inputBufferCount_ = inputCfg.bufferCount;
 	outputBufferCount_ = outputCfg.bufferCount;
