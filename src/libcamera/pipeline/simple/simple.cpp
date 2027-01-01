@@ -17,6 +17,7 @@
 #include <stdint.h>
 #include <string.h>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -1515,10 +1516,26 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		});
 	const bool rawRequested = !maxRawStreamSize.isNull();
 
+	/*
+	 * Order of the sensor modes for the image pipeline. A mode that is not
+	 * the full resolution divided by a whole number shows a part of the
+	 * view only.
+	 */
+	const Size &resolution = data_->sensor_->resolution();
+	auto hwIspRank = [&](const SimpleCameraData::Configuration &config) {
+		const Size &size = config.captureSize;
+		const unsigned int binning = std::max(1U, resolution.width / size.width);
+		const bool fullView = size.width * binning * 50 >= resolution.width * 49 &&
+				      size.height * binning * 50 >= resolution.height * 49;
+
+		return std::make_tuple(config.hwIsp, fullView,
+				       size.width * size.height);
+	};
+
 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
 		const Size &captureSize = pipeConfig->captureSize;
 		const Size &maxOutputSize = hwIspRequested && pipeConfig->hwIsp
-						    ? pipeConfig->captureSize
+						    ? SimpleHwIsp::sizes(captureSize).max
 						    : pipeConfig->outputSizes.max;
 		bool curCfgPacked = false;
 		bool newCfgPacked = false;
@@ -1539,13 +1556,13 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		    captureSize.height >= maxRawStreamSize.height) {
 			/*
 			 * The image pipeline scales for free: take the mode
-			 * with the most detail and the widest view. Without
+			 * with the widest view and the most detail. Without
 			 * it, the smallest that will do.
 			 */
-			const bool larger = hwIspRequested && !rawRequested;
+			const bool scaled = hwIspRequested && !rawRequested;
 
 			if (!pipeConfig_ ||
-			    (larger ? pipeConfig_->captureSize < captureSize
+			    (scaled ? hwIspRank(*pipeConfig_) < hwIspRank(*pipeConfig)
 				    : captureSize < pipeConfig_->captureSize) ||
 			    (captureSize == pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
 				pipeConfig_ = pipeConfig;

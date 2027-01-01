@@ -270,7 +270,7 @@ PixelFormat SimpleHwIsp::format()
 
 SizeRange SimpleHwIsp::sizes(const Size &input)
 {
-	if (input.isNull() || input.width % kWidthStep ||
+	if (input.isNull() || input.width % 2 ||
 	    input.width > kMaxInput.width || input.height > kMaxInput.height)
 		return {};
 
