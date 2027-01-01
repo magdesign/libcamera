@@ -46,10 +46,11 @@ public:
 	~SimpleHwIsp();
 
 	static PixelFormat format();
-	/* Output sizes for a sensor image, all of its aspect ratio */
-	static std::vector<Size> sizes(const Size &input);
-	/* The output size closest to @a requested that is not smaller */
-	static Size adjust(const Size &requested, const Size &input);
+	/*
+	 * Output sizes for a sensor image, null if it is too big. The image is
+	 * scaled, and cropped around its center for other aspect ratios.
+	 */
+	static SizeRange sizes(const Size &input);
 
 	std::tuple<unsigned int, unsigned int>
 	strideAndFrameSize(const Size &size);

@@ -7,7 +7,6 @@
  */
 
 #include <algorithm>
-#include <cmath>
 #include <iterator>
 #include <list>
 #include <map>
@@ -893,7 +892,7 @@ void SimpleCameraData::tryPipeline(unsigned int code, const Size &size)
 		const BayerFormat bayer = BayerFormat::fromPixelFormat(pixelFormat);
 		config.hwIsp = hwIsp_ && bayer.isValid() && bayer.order != BayerFormat::MONO &&
 			       config.outputFormats != std::vector<PixelFormat>{ pixelFormat } &&
-			       !SimpleHwIsp::sizes(config.captureSize).empty();
+			       !SimpleHwIsp::sizes(config.captureSize).max.isNull();
 
 		configs_.push_back(config);
 	}
@@ -1510,32 +1509,19 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	 */
 	const SimpleCameraData::Configuration *maxPipeConfig = nullptr;
 	pipeConfig_ = nullptr;
-
-	/*
-	 * The hardware image pipeline keeps the aspect ratio of the sensor
-	 * image: prefer images of the shape of the picture, if there are any.
-	 */
-	auto sameShape = [&](const SimpleCameraData::Configuration *config) {
-		const double wanted = static_cast<double>(maxProcessedStreamSize.width) *
-				      config->captureSize.height;
-		const double shape = static_cast<double>(maxProcessedStreamSize.height) *
-				     config->captureSize.width;
-		return config->hwIsp && std::abs(wanted - shape) < 0.01 * shape;
-	};
 	const bool hwIspRequested =
 		std::any_of(config_.begin(), config_.end(), [](const StreamConfiguration &cfg) {
 			return cfg.pixelFormat == SimpleHwIsp::format();
-		}) &&
-		std::any_of(configs->begin(), configs->end(), sameShape);
+		});
+	const bool rawRequested = !maxRawStreamSize.isNull();
 
 	for (const SimpleCameraData::Configuration *pipeConfig : *configs) {
 		const Size &captureSize = pipeConfig->captureSize;
-		const Size &maxOutputSize = pipeConfig->outputSizes.max;
+		const Size &maxOutputSize = hwIspRequested && pipeConfig->hwIsp
+						    ? pipeConfig->captureSize
+						    : pipeConfig->outputSizes.max;
 		bool curCfgPacked = false;
 		bool newCfgPacked = false;
-
-		if (hwIspRequested && !sameShape(pipeConfig))
-			continue;
 
 		if (pipeConfig_) {
 			BayerFormat curBayerFmt = BayerFormat::fromPixelFormat(pipeConfig_->captureFormat);
@@ -1551,8 +1537,17 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		    maxOutputSize.height >= maxProcessedStreamSize.height &&
 		    captureSize.width >= maxRawStreamSize.width &&
 		    captureSize.height >= maxRawStreamSize.height) {
-			if (!pipeConfig_ || captureSize < pipeConfig_->captureSize ||
-			    (captureSize <= pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
+			/*
+			 * The image pipeline scales for free: take the mode
+			 * with the most detail and the widest view. Without
+			 * it, the smallest that will do.
+			 */
+			const bool larger = hwIspRequested && !rawRequested;
+
+			if (!pipeConfig_ ||
+			    (larger ? pipeConfig_->captureSize < captureSize
+				    : captureSize < pipeConfig_->captureSize) ||
+			    (captureSize == pipeConfig_->captureSize && !curCfgPacked && newCfgPacked))
 				pipeConfig_ = pipeConfig;
 		}
 
@@ -1662,7 +1657,8 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 		}
 
 		if (!raw && hwIsp_) {
-			const Size size = SimpleHwIsp::adjust(cfg.size, pipeConfig_->captureSize);
+			const SizeRange sizes = SimpleHwIsp::sizes(pipeConfig_->captureSize);
+			const Size size = adjustSize(cfg.size, sizes);
 			if (cfg.size != size) {
 				LOG(SimplePipeline, Debug)
 					<< "Adjusting size from " << cfg.size
@@ -1799,8 +1795,8 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 		for (PixelFormat format : cfg.outputFormats)
 			processedFormats[format].push_back(cfg.outputSizes);
 		if (cfg.hwIsp)
-			for (const Size &size : SimpleHwIsp::sizes(cfg.captureSize))
-				processedFormats[SimpleHwIsp::format()].push_back(size);
+			processedFormats[SimpleHwIsp::format()]
+				.push_back(SimpleHwIsp::sizes(cfg.captureSize));
 	}
 
 	if (processedRequested && processedFormats.empty()) {
@@ -1850,8 +1846,8 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 		const auto &formats = (role == StreamRole::Raw ? rawFormats : processedFormats);
 		StreamConfiguration cfg{ StreamFormats{ formats } };
 		/*
-		 * The pictures of the hardware only on request: they come in a
-		 * few sizes, all of the sensor's aspect ratio.
+		 * The pictures of the hardware only on request, to keep the
+		 * default format of cameras without it.
 		 */
 		auto format = formats.begin();
 		if (role != StreamRole::Raw && data->hwIsp_ && formats.size() > 1 &&

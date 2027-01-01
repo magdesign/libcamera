@@ -63,19 +63,11 @@ constexpr float kPhotonNoise = 16.0f;
 constexpr float kDefectGain = 8.0f;
 constexpr std::array<uint16_t, 5> kDefectFilter = { 64, 32, 128, 128, 1 };
 
-/* Widths offered next to the full one, multiples of 16 as the chip needs */
-constexpr std::array<unsigned int, 10> kWidths = {
-	640, 800, 960, 1280, 1440, 1600, 1920, 2048, 2560, 3264,
-};
+/* What the image pipeline takes and how it scales */
+constexpr Size kMaxInput{ 4096, 4096 };
 constexpr unsigned int kMaxDownscale = 16;
-
-Size outputSize(unsigned int width, const Size &input)
-{
-	const unsigned int height =
-		std::lround(static_cast<double>(width) * input.height / input.width / 2) * 2;
-
-	return { width, std::min(height, input.height & ~1U) };
-}
+constexpr unsigned int kWidthStep = 16;
+constexpr unsigned int kHeightStep = 2;
 
 /* The display value of a linear one, as the fragment shaders compute it */
 float toneCurve(const DebayerParams &p, float x)
@@ -275,39 +267,17 @@ PixelFormat SimpleHwIsp::format()
 	return formats::NV12;
 }
 
-std::vector<Size> SimpleHwIsp::sizes(const Size &input)
+SizeRange SimpleHwIsp::sizes(const Size &input)
 {
-	std::vector<Size> sizes;
+	if (input.isNull() || input.width % kWidthStep ||
+	    input.width > kMaxInput.width || input.height > kMaxInput.height)
+		return {};
 
-	if (input.isNull() || input.width % 16)
-		return sizes;
+	const Size max = input.alignedDownTo(kWidthStep, kHeightStep);
+	const Size min = Size(input.width / kMaxDownscale + 1, input.height / kMaxDownscale + 1)
+				 .alignedUpTo(kWidthStep, kHeightStep);
 
-	for (unsigned int width : kWidths)
-		if (width < input.width && width * kMaxDownscale >= input.width)
-			sizes.push_back(outputSize(width, input));
-	sizes.push_back(outputSize(input.width, input));
-
-	return sizes;
-}
-
-Size SimpleHwIsp::adjust(const Size &requested, const Size &input)
-{
-	const unsigned int step = 16;
-
-	/* An output size stays as it is, whatever its rounding */
-	if (!(requested.width % step) && requested.width <= input.width &&
-	    requested.width * kMaxDownscale >= input.width &&
-	    requested == outputSize(requested.width, input))
-		return requested;
-
-	unsigned int width = std::max<unsigned int>(
-		requested.width,
-		std::ceil(static_cast<double>(requested.height) * input.width / input.height));
-
-	width = (width + step - 1) / step * step;
-	width = std::clamp(width, (input.width / kMaxDownscale + step) / step * step, input.width);
-
-	return outputSize(width, input);
+	return SizeRange(min, max, kWidthStep, kHeightStep);
 }
 
 std::tuple<unsigned int, unsigned int>
