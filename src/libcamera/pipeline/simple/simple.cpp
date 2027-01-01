@@ -1997,6 +1997,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 		return data->converter_->configure(inputCfg, outputCfgs);
 	} else {
 		ipa::softisp::IPAConfigInfo configInfo;
+		configInfo.sensorInfo = sensorInfo;
 		configInfo.sensorControls = data->sensor_->controls();
 		if (CameraLens *focusLens = data->sensor_->focusLens())
 			configInfo.lensControls = focusLens->controls();

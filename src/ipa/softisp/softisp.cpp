@@ -224,6 +224,8 @@ int IPASoftIsp::init(const IPASettings &settings,
 
 int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
 {
+	/* The line length and pixel rate depend on the sensor mode */
+	context_.sensorInfo = configInfo.sensorInfo;
 	context_.sensorControls = configInfo.sensorControls;
 	context_.lensControls = configInfo.lensControls;
 	lastLensPosition_.reset();
