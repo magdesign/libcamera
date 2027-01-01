@@ -53,6 +53,7 @@
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "cached_buffers.h"
 #include "hwisp.h"
 #include "pdaf.h"
 
@@ -1043,6 +1044,7 @@ void SimpleCameraData::hwIspBufferReady(FrameBuffer *buffer)
 		if (info)
 			info->metadataRequired = false;
 	} else {
+		syncForCpu(buffer);
 		request->_d()->metadata().set(controls::SensorTimestamp,
 					      buffer->metadata().timestamp);
 
@@ -1078,6 +1080,11 @@ void SimpleCameraData::queueStats(Request *request, FrameBuffer *raw)
 void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
+
+	/* Raw frames for the application */
+	if (buffer->metadata().status == FrameMetadata::FrameSuccess &&
+	    (rawStream_ || !useConversion_))
+		syncForCpu(buffer);
 
 	if (useHwIsp_ && buffer->metadata().status == FrameMetadata::FrameSuccess) {
 		hwIspRawReady(buffer);
@@ -2030,7 +2037,7 @@ int SimplePipelineHandler::exportFrameBuffers(Camera *camera, Stream *stream,
 			       ? data->converter_->exportBuffers(stream, count, buffers)
 			       : data->swIsp_->exportBuffers(stream, count, buffers);
 	else
-		return data->video_->exportBuffers(count, buffers);
+		return exportCachedBuffers(data->video_, count, buffers);
 }
 
 int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlList *controls)
@@ -2053,8 +2060,10 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 		 * When using the converter allocate a fixed number of internal
 		 * buffers.
 		 */
-		ret = video->allocateBuffers(kNumInternalBuffers,
-					     &data->conversionBuffers_);
+		ret = exportCachedBuffers(video, kNumInternalBuffers,
+					  &data->conversionBuffers_);
+		if (ret >= 0)
+			ret = video->importBuffers(kNumInternalBuffers);
 	} else {
 		/*
 		 * Otherwise, prepare for using buffers from either the raw stream, if

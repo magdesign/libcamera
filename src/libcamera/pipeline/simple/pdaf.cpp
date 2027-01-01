@@ -17,10 +17,13 @@
 #include <libcamera/base/log.h>
 
 #include "libcamera/internal/bayer_format.h"
+#include "libcamera/internal/dma_buf_allocator.h"
 #include "libcamera/internal/mapped_framebuffer.h"
 #include "libcamera/internal/media_object.h"
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
+
+#include "cached_buffers.h"
 
 namespace libcamera {
 
@@ -404,9 +407,15 @@ int SimplePdaf::start()
 	if (!active_)
 		return 0;
 
-	int ret = video_->allocateBuffers(pdaf::kNumBuffers, &buffers_);
+	int ret = exportCachedBuffers(video_.get(), pdaf::kNumBuffers, &buffers_);
 	if (ret < 0)
 		return ret;
+
+	ret = video_->importBuffers(pdaf::kNumBuffers);
+	if (ret < 0) {
+		buffers_.clear();
+		return ret;
+	}
 
 	video_->bufferReady.connect(this, &SimplePdaf::bufferReady);
 	steady_ = 0;
@@ -477,6 +486,7 @@ void SimplePdaf::bufferReady(FrameBuffer *buffer)
 	if (metadata.status == FrameMetadata::FrameSuccess && due &&
 	    exposed >= settledAt_ &&
 	    nowNs - metadata.timestamp < pdaf::kMaxAgeNs) {
+		DmaSyncer sync(buffer->planes()[0].fd, DmaSyncer::SyncType::Read);
 		MappedFrameBuffer mapped(buffer, MappedFrameBuffer::MapFlag::Read);
 		if (mapped.isValid()) {
 			std::span<const uint8_t> data(mapped.planes()[0].data(),

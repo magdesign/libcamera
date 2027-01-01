@@ -24,6 +24,8 @@
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "cached_buffers.h"
+
 namespace libcamera {
 
 LOG_DECLARE_CATEGORY(SimplePipeline)
@@ -377,7 +379,7 @@ void SimpleHwIsp::disable()
 int SimpleHwIsp::exportBuffers(unsigned int count,
 			       std::vector<std::unique_ptr<FrameBuffer>> *buffers)
 {
-	return video_->exportBuffers(count, buffers);
+	return exportCachedBuffers(video_.get(), count, buffers);
 }
 
 int SimpleHwIsp::start(unsigned int bufferCount)
